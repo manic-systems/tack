@@ -170,13 +170,18 @@ fn mark_recomposable(project: &Project) -> Result<()> {
 fn print_wiring_blurb() {
     println!(
         "
-flake.nix is not marked recomposable. to let downstream tack projects
-override your pins, thread tackOverrides through outputs:
+flake.nix is not marked recomposable. to let downstream tack projects and
+regular flakes override your pins, thread both through outputs:
 
   outputs =
     {{ self, ... }}@args:
-    let inputs = (import ./.tack) {{ overrides = args.tackOverrides or {{ }}; }};
-    in {{ }};
+    let
+      inputs = (import ./.tack) {{
+        overrides = args.tackOverrides or {{ }};
+        flakeInputs = args;
+      }};
+    in
+    {{ }};
 
 then set `[tack] recomposable = true` in .tack/pins.toml."
     );
