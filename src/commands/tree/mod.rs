@@ -256,6 +256,8 @@ impl<'a> Walk<'a> {
             .filter_map(|(name, input)| {
                 let target = if let Some(pin) = self.wiring.target(name, depth) {
                     TreeTarget::FollowsPin(pin.to_owned())
+                } else if flake_lock.ref_is_placeholder(input) {
+                    return None;
                 } else if self.wiring.omits(name, depth) {
                     TreeTarget::Omitted
                 } else {

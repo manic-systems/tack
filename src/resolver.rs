@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: EUPL-1.2
 
 use std::{
+    ffi::OsStr,
     fs,
     io,
     path::Path,
@@ -39,6 +40,7 @@ pub const DEFAULT_TYPE: &str = "defaultType";
 pub const NESTED_GROUPS: &str = "nestedGroups";
 pub const TOP_FOLLOWS: &str = "topFollows";
 pub const PUBLIC: &str = "public";
+pub const FLAKE_INPUTS: &str = "flakeInputs";
 
 /// lock features an older resolver can safely ignore
 const OPTIONAL: [&str; 3] = [PATCHED_DIFF, ARCHIVE, PUBLIC];
@@ -97,8 +99,28 @@ pub fn ensure_lock(project: &Project, lock: &LockFile) -> Result<()> {
                 .next()
                 .map(|name| (name.as_str(), TOP_FOLLOWS)),
         )
+        .chain(flake_wires_inputs(project).then_some(("flake.nix", FLAKE_INPUTS)))
         .collect::<Vec<_>>();
     ensure(project, &needs)
+}
+
+fn flake_wires_inputs(project: &Project) -> bool {
+    let dir = project.dir();
+    let root = if dir.file_name() == Some(OsStr::new(".tack")) {
+        let Some(parent) = dir.parent() else {
+            return false;
+        };
+        parent
+    } else {
+        dir
+    };
+    fs::read_to_string(root.join("flake.nix")).is_ok_and(|text| {
+        text.lines().any(|line| {
+            line.split_once('#')
+                .map_or(line, |(code, _)| code)
+                .contains("flakeInputs")
+        })
+    })
 }
 
 pub fn ensure(project: &Project, needs: &[(&str, &'static str)]) -> Result<()> {
@@ -142,8 +164,8 @@ pub fn ensure(project: &Project, needs: &[(&str, &'static str)]) -> Result<()> {
         return Ok(());
     }
     user_bail!(
-        "resolver at {} does not support lock features ({}). make it strip those attrs before \
-         fetchTree, then list them on its `{FEATURES_PREFIX}` line",
+        "resolver at {} does not support features ({}). update it to support them, then list them \
+         on its `{FEATURES_PREFIX}` line",
         path.display(),
         describe(&required)
     );

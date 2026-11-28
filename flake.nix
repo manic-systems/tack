@@ -10,11 +10,22 @@
     ];
   };
 
+  # overridable pins for flake consumers (`follows = "empty"` falls back to tack)
+  inputs = {
+    empty = {
+      url = "file:///dev/null";
+      flake = false;
+    };
+    nixpkgs.follows = "empty";
+    fenix.follows = "empty";
+  };
+
   outputs =
     { self, ... }@args:
     let
       inputs = (import ./.tack) {
         overrides = args.tackOverrides or { };
+        flakeInputs = args;
       };
       inherit (inputs) nixpkgs fenix;
       inherit (nixpkgs) lib;
@@ -34,7 +45,7 @@
     {
       templates.default = {
         path = ./templates/default;
-        description = "tack-wired flake, recomposable via tackOverrides";
+        description = "tack-wired flake, overridable via tackOverrides and flakeInputs";
       };
 
       nixosModules.default = lib.modules.importApply ./nix/module.nix self;

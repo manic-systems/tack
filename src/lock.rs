@@ -307,6 +307,10 @@ pub struct FlakeLock {
     nodes: BTreeMap<String, FlakeNode>,
 }
 
+/// recursive NAR hash of an empty file (`file:///dev/null`), used for
+/// placeholder flake inputs
+pub const EMPTY_FILE_HASH: &str = "sha256-d6xi4mKdjkX2JFicDIv5niSzpyI0m/Hnm8GGAIU04kY=";
+
 impl FlakeLock {
     pub fn parse(raw: &str) -> Result<Self, serde_json::Error> {
         serde_json::from_str(raw)
@@ -322,8 +326,49 @@ impl FlakeLock {
 
     pub fn unknown_type(&self, node: &str) -> Option<&str> {
         match self.nodes.get(node)?.locked {
-            LockedEntry::Unknown(ref kind) => Some(kind),
+            LockedEntry::Unknown { ref kind, .. } => Some(kind),
             LockedEntry::Absent | LockedEntry::Known(_) => None,
+        }
+    }
+
+    pub fn is_placeholder(&self, node: &str) -> bool {
+        matches!(
+            self.nodes.get(node).map(|entry| &entry.locked),
+            Some(LockedEntry::Unknown {
+                nar_hash: Some(hash),
+                ..
+            }) if hash == EMPTY_FILE_HASH
+        )
+    }
+
+    pub fn ref_is_placeholder(&self, input: &FlakeInputRef) -> bool {
+        let mut visited = Vec::new();
+        self.resolve_ref(input, &mut visited)
+            .is_some_and(|node| self.is_placeholder(node))
+    }
+
+    fn resolve_ref<'a>(
+        &'a self,
+        input: &'a FlakeInputRef,
+        visited: &mut Vec<(&'a str, &'a str)>,
+    ) -> Option<&'a str> {
+        match *input {
+            FlakeInputRef::Node(ref name) => Some(name.as_str()),
+            FlakeInputRef::Follows(ref path) => {
+                let mut current = self.root.as_str();
+                for step in path {
+                    let edge = (current, step.as_str());
+                    if visited.contains(&edge) {
+                        return None;
+                    }
+                    visited.push(edge);
+                    let target = self.nodes.get(current)?.inputs.get(step)?;
+                    let next = self.resolve_ref(target, visited);
+                    visited.pop();
+                    current = next?;
+                }
+                Some(current)
+            },
         }
     }
 
@@ -899,15 +944,19 @@ enum LockedEntry {
     #[default]
     Absent,
     Known(LockedNode),
-    /// keeps the type, so a reader can name what it skipped
-    Unknown(String),
+    /// keeps the type and narHash so a reader can name what it skipped or
+    /// recognise a tack empty-file placeholder
+    Unknown {
+        kind:     String,
+        nar_hash: Option<String>,
+    },
 }
 
 impl LockedEntry {
     const fn known(&self) -> Option<&LockedNode> {
         match *self {
             Self::Known(ref node) => Some(node),
-            Self::Absent | Self::Unknown(_) => None,
+            Self::Absent | Self::Unknown { .. } => None,
         }
     }
 }
@@ -927,7 +976,12 @@ where
         return Ok(LockedEntry::Absent);
     };
     let kind = lock_type(&value).to_owned();
-    Ok(LockedNode::from_value(value).map_or(LockedEntry::Unknown(kind), LockedEntry::Known))
+    let nar_hash = value
+        .get("narHash")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    Ok(LockedNode::from_value(value)
+        .map_or(LockedEntry::Unknown { kind, nar_hash }, LockedEntry::Known))
 }
 
 fn deserialize_present<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>

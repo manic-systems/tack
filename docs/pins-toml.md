@@ -87,7 +87,44 @@ this contains project-wide settings.
 
 `tack init --flake` sets your project up to be recomposable, as does `tack init` when it finds a recomposably wired flake.nix already present.
 
-please note: non-tack users consuming a tack project **do not** (and, for flake consumers, realistically cannot) have a useful interface that allows them to override your inputs, regardless of recomposable being marked.
+regular flakes consuming your project can override a pin only if your flake.nix declares a placeholder input of the same name following an empty `file:///dev/null` input, and passes its args on as `flakeInputs`:
+
+````nix
+{
+  inputs = {
+    empty = {
+      url = "file:///dev/null";
+      flake = false;
+    };
+    nixpkgs.follows = "empty";
+  };
+
+  outputs =
+    { self, ... }@args:
+    let
+      inputs = (import ./.tack) {
+        overrides = args.tackOverrides or { };
+        flakeInputs = args;
+      };
+    in
+    { };
+}
+````
+
+`file:///dev/null` is local and empty, so nothing is fetched over the network and its lock hash never changes.
+while an input still resolves to that empty file, the resolver ignores it and uses your pin. a consumer that 
+redirects it replaces the pin:
+
+````nix
+inputs.yourproject.inputs.nixpkgs.follows = "nixpkgs";
+````
+
+if both `flakeInputs` and `tackOverrides` override the same pin, `tackOverrides` wins. pins overridden through 
+`flakeInputs` appear as `{ type = "flake"; }` in `_meta`.
+
+nested overrides through a tack flake (`inputs.yourproject.inputs.b.inputs.c.follows = "...";`) do not work,
+because `b` is a placeholder rather than a locked flake node. if consumers need to override `c`, expose `c`
+as a top-level pin wired to `b` via `follows` or `[all_follow]`.
 
 ## [shorturls]
 
