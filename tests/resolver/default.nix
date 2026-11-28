@@ -4,6 +4,8 @@ let
   resolver = import ../../.tack;
   inputs = resolver { resolverDir = ./root; };
   replacement = toString inputs.replacement;
+  original = toString ./original;
+  level2 = toString ./level2;
 in
 assert
   !(builtins.tryEval (resolver {
@@ -68,4 +70,41 @@ assert builtins.seq (builtins.path {
   path = ./lock-follows/nodes;
   name = "source";
 }) (toString inputs.lockflow.parent.child.shared == replacement);
+# follows paths walk into tack pins of flake and fetch pins, as those pins'
+# resolvers see them with the overrides they're given
+assert toString inputs.viaflake == level2;
+assert toString inputs.viaflakedeep == replacement;
+assert toString inputs.viafetch == replacement;
+assert toString inputs.viafetchdeep == replacement;
+assert toString inputs.chained == replacement;
+assert toString inputs.tablewalk.immediate == level2;
+assert
+  inputs._meta.chained == {
+    type = "follows";
+    follows = "topflake/mid/dep";
+  };
+# topflake has both a flake input and a tack pin named scoped; the flake
+# input is omitted, so null can only come from it
+assert toString inputs.bareclash == original;
+assert toString inputs.tackclash == original;
+assert inputs.flakeclash == null;
+assert !(builtins.tryEval inputs.notack).success;
+assert !(builtins.tryEval inputs.noflake).success;
+# walking into a flake pin's tack pins doesn't evaluate its outputs
+assert toString inputs.vialazy == original;
+# an upstream resolver without __tack_nodes still offers its pins, but no deeper
+assert toString inputs.vialegacy == original;
+assert !(builtins.tryEval inputs.pastlegacy).success;
+# reserved attrs stay under _patched, out of code filtering _meta and _patched
+assert inputs._patched ? __tack_nodes;
+assert !(inputs ? __tack_nodes);
+# a bare walk that misses the tack pins never evaluates the resolver
+assert inputs.throwbare == null;
+assert !(builtins.tryEval inputs.throwtack).success;
+# an upstream's lock-only all_follow target in array form is still its pin
+assert toString inputs.viaauto == original;
+# a placeholder flake input stands in for the pin, so a bare walk takes the pin
+# (without the clash warning), and flake: still names the placeholder
+assert toString inputs.viaplaceholder == original;
+assert builtins.readFile inputs.placeholderinput == "";
 true
