@@ -380,7 +380,7 @@ a frozen pin can nevertheless be updated by explicitly naming it in an `update <
 
 ## groups
 
-a group name works anywhere a pin name does, so `look`, `update`, `tree`, `freeze` and `--exclude` can apply to them.
+a group name works anywhere a command selects pins, so `look`, `update`, `tree`, `freeze` and `--exclude` can apply to them.
 
 a pin joins a group either by having it specified with the `group` key:
 
@@ -401,6 +401,31 @@ url = "gh:hyprwm/hyprlock"
 ````
 
 a table which holds no url and holds tables which have their own `url`s is considered a group.
+
+### using grouped pins
+
+groups don't nest anything in nix, and they don't change a pin's name. that's why pin names must be unique across groups. the only trace of a group in nix is `inputs._meta.<pin>.group`.
+
+both forms above give you the same pin, called `niri`:
+
+````nix
+{ inputs, ... }:
+{
+  # right
+  programs.niri.package = inputs.niri.packages.x86_64-linux.niri;
+
+  # wrong, there's no `inputs.desktop`
+  # inputs.desktop.niri
+}
+````
+
+the same goes for anywhere else that names a pin, like [`follows`](#follows) or [`[all_follow]`](#all_follow):
+
+````toml
+[inputs.niri-extras]
+url     = "gh:alice/niri-extras"
+follows = { niri = "niri" }   # not "desktop/niri"
+````
 
 ### [groups.\<name>]
 
