@@ -18,6 +18,7 @@ pub mod gitlab;
 mod http;
 mod nix;
 mod resolve;
+#[cfg(test)] mod test_server;
 mod time;
 mod topology;
 
