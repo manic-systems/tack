@@ -18,7 +18,10 @@ use crate::{
         LockFile,
         LockedNode,
     },
-    pins::PinType,
+    pins::{
+        self,
+        PinType,
+    },
     project::{
         self,
         Project,
@@ -41,6 +44,7 @@ pub const NESTED_GROUPS: &str = "nestedGroups";
 pub const TOP_FOLLOWS: &str = "topFollows";
 pub const PUBLIC: &str = "public";
 pub const FLAKE_INPUTS: &str = "flakeInputs";
+pub const SUBGROUPS: &str = "subgroups";
 
 /// lock features an older resolver can safely ignore
 const OPTIONAL: [&str; 3] = [PATCHED_DIFF, ARCHIVE, PUBLIC];
@@ -61,12 +65,17 @@ pub fn ensure_lock(project: &Project, lock: &LockFile) -> Result<()> {
     let grouped = inputs
         .iter()
         .filter(|input| {
-            input
-                .group
-                .as_deref()
-                .is_some_and(|group| groups.contains_key(group))
+            input.group.as_deref().is_some_and(|group| {
+                pins::group_ancestors(group).any(|outer| groups.contains_key(outer))
+            })
         })
         .map(|input| (input.name.as_str(), GROUPS));
+    let subgrouped = inputs
+        .iter()
+        .filter_map(|input| input.group.as_deref())
+        .chain(groups.keys().map(String::as_str))
+        .find(|group| group.contains('/'))
+        .map(|group| (group, SUBGROUPS));
     let needs = lock
         .keys()
         .flat_map(|name| {
@@ -91,6 +100,7 @@ pub fn ensure_lock(project: &Project, lock: &LockFile) -> Result<()> {
             .map(move |(_, feature)| (name.as_str(), feature))
         })
         .chain(grouped)
+        .chain(subgrouped)
         .chain((pins.default_type()? != PinType::Flake).then_some(("[tack] type", DEFAULT_TYPE)))
         .chain(pins.nested_pin().map(|pin| (pin, NESTED_GROUPS)))
         .chain(
