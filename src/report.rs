@@ -370,7 +370,7 @@ pub struct LockedSource {
 
 impl From<&LockedNode> for LockedSource {
     fn from(node: &LockedNode) -> Self {
-        let url = match *node {
+        let source = match *node {
             LockedNode::Github {
                 ref owner,
                 ref repo,
@@ -387,6 +387,14 @@ impl From<&LockedNode> for LockedSource {
             LockedNode::Path { ref path, .. } => format!("path:{path}"),
             LockedNode::Indirect { ref id, .. } => format!("flake:{id}"),
             LockedNode::Fixed { ref url, .. } => url.clone().unwrap_or_else(|| "fixed".to_owned()),
+        };
+        // a flake in a directory of a source is another flake than its top
+        let url = match node.dir() {
+            Some(dir) => {
+                let join = if source.contains('?') { '&' } else { '?' };
+                format!("{source}{join}dir={dir}")
+            },
+            None => source,
         };
         Self {
             url,

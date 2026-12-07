@@ -276,3 +276,22 @@ fn patched_pins_show_their_patched_tree_or_say_why_not() {
     assert_eq!(warnings.len(), 1);
     assert!(warnings[0].contains("not in the nix store"), "{warnings:?}");
 }
+
+/// a flake in a directory of a source is another flake than its top, so
+/// its url keeps the `dir` the resolver honours
+#[test]
+fn a_flake_in_a_directory_keeps_it_in_its_url() {
+    let mut in_dir = github("u");
+    in_dir["dir"] = json!("sub2");
+    let mut nodes = Map::new();
+    nodes.insert(
+        "root".to_owned(),
+        json!({"inputs": {"top": "top", "sub": "sub"}}),
+    );
+    nodes.insert("top".to_owned(), json!({"locked": github("u")}));
+    nodes.insert("sub".to_owned(), json!({"locked": in_dir}));
+
+    let (inputs, _) = walk(&flake_lock(&nodes));
+
+    assert_eq!(urls(&inputs), ["github:o/u?dir=sub2", "github:o/u"]);
+}
