@@ -396,7 +396,9 @@ let
         else
           throw "tack: ${location} has both '${elemAt (scopedName clash) 1}' and '${clash}', keep only one";
 
-      all_follow = removeAttrs (normalizeRules all_follow_raw) __without;
+      # a variant drops some rules, but other pins still follow what they did
+      allRules = normalizeRules all_follow_raw;
+      all_follow = removeAttrs allRules __without;
 
       # flatten `target = [aliases]` rows alongside `alias = "target"` rows
       normalizeRules =
@@ -1099,22 +1101,34 @@ let
           prefix = name + "/";
           # a rule onto this pin itself would make its own inputs follow it
           selfTargeted = filter (k: ruleTarget k == name) (attrNames all_follow);
-          intoSelf = filter (k: substring 0 (stringLength prefix) (ruleTarget k) == prefix) (
-            attrNames all_follow
-          );
+          intoSelf = filter (
+            k: substring 0 (stringLength prefix) (flattenTarget [ ] allRules.${k}) == prefix
+          ) (attrNames allRules);
+          followedOn =
+            side:
+            concatMap (
+              key:
+              let
+                m = match "(flake|tack):(.*)" key;
+              in
+              if m == null then
+                [ key ]
+              else if head m == side then
+                [ (elemAt m 1) ]
+              else
+                [ ]
+            ) intoSelf;
           local = levelFollowsOf { inherit name pin; };
         in
         {
           level = {
             global = removeAttrs all_follow selfTargeted;
-            # other pins follow these, so an omit must not throw them away
-            selfFollowed = map (
-              key:
-              let
-                m = match "(flake|tack):(.*)" key;
-              in
-              if m == null then key else elemAt m 1
-            ) intoSelf;
+            # other pins follow these, so an omit must not throw them away;
+            # a scoped rule only follows its own side
+            selfFollowed = {
+              flake = followedOn "flake";
+              tack = followedOn "tack";
+            };
             local =
               if isAttrs local then
                 mapAttrs (
@@ -1489,7 +1503,7 @@ let
           });
           tackOmitOverrides = omitOverridesFor {
             side = "tack";
-            inputs = tackInputs;
+            inputs = removeAttrs tackInputs ((levelFollows.selfFollowed or { }).tack or [ ]);
             inherit omit;
           };
           effectiveTackOverrides = tackOmitOverrides // tackOverrides;
@@ -1732,7 +1746,7 @@ let
               ;
             rawInputs = raw.inputs or { };
             levelOverrides = flakeLevel;
-            selfFollowed = levelFollows.selfFollowed or [ ];
+            selfFollowed = (levelFollows.selfFollowed or { }).flake or [ ];
             rootInputs = if rootInputs == null then callerNodes else rootInputs;
             lockOwner = if lockOwner == null then node else lockOwner;
             inherit ownerSource;

@@ -250,4 +250,23 @@ assert
     up = (resolver { resolverDir = ./alias-follows; }).up;
   in
   toString up.alias == replacement && toString up.real == toString ./withdep;
+# an input other pins follow survives an omit on its own side, so the
+# followers get it; followed-flake locks its inputs to lock-follows/nodes
+assert
+  let
+    nodes = toString (
+      builtins.path {
+        path = ./lock-follows/nodes;
+        name = "source";
+      }
+    );
+    flakes = resolver { resolverDir = ./followed-omit; };
+    scoped = resolver { resolverDir = ./followed-scoped; };
+    tacks = resolver { resolverDir = ./followed-tack; };
+  in
+  toString flakes.p.x == nodes
+  && toString flakes.q.x == nodes
+  && scoped.p.inputs.x == null
+  && toString tacks.up.plain == original
+  && toString tacks.other.plain == original;
 true
