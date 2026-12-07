@@ -23,6 +23,8 @@ if you already have a flake defined, you can use `--convert` to automatically co
 
 if you'd prefer to wire inputs manually, a bare `import ./.tack` is adequate.
 
+`default.nix` is the resolver, and only `tack init` writes it. when a pin needs something your resolver predates, such as a lock type a newer tack can lock, the command that would lock it refuses and writes nothing, naming what's missing. run `tack init --resolver` to update the resolver, then run the command again. once you delete its `# tack-managed resolver.` line, the resolver is yours: `tack init --resolver` leaves it alone unless you add `--force`, and otherwise you can update it yourself and list what it supports on its `# tack-resolver:` line.
+
 ## add
 
 next, let's `add` our first pin.

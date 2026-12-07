@@ -77,17 +77,17 @@ fn exclude_outranks_a_pin_named_on_the_same_run() {
     );
 }
 
-fn add_top_follow_to(target: &str) -> String {
+const UPSTREAM_PINS: &str = "[inputs.upstream]\nurl = \"github:example/upstream\"\n";
+
+/// `tack add nixpkgs --follows target` in a project whose managed resolver
+/// lacks `missing`: the add's result, and the resolver and pins.toml after
+fn add_top_follow_to(target: &str, missing: &str) -> (Result<()>, String, String) {
     let tmp = tempfile::tempdir().unwrap();
     let project = Project::at(tmp.path().to_path_buf());
-    fs::write(
-        project.pins_path(),
-        "[inputs.upstream]\nurl = \"github:example/upstream\"\n",
-    )
-    .unwrap();
-    let old = resolver::RESOLVER_NIX.replacen(&format!(" {}", resolver::TACK_FOLLOWS), "", 1);
-    fs::write(project.resolver_path(), old).unwrap();
-    add(&project, &AddArgs {
+    fs::write(project.pins_path(), UPSTREAM_PINS).unwrap();
+    let old = resolver::RESOLVER_NIX.replacen(&format!(" {missing}"), "", 1);
+    fs::write(project.resolver_path(), &old).unwrap();
+    let added = add(&project, &AddArgs {
         name:       "nixpkgs".to_owned(),
         url:        None,
         pin_type:   None,
@@ -97,22 +97,35 @@ fn add_top_follow_to(target: &str) -> String {
         follows:    vec![(target.to_owned(), target.to_owned())],
         template:   None,
         tags_from:  None,
-    })
-    .unwrap();
-    fs::read_to_string(project.resolver_path()).unwrap()
+    });
+    let resolver = fs::read_to_string(project.resolver_path()).unwrap();
+    assert_eq!(resolver, old, "the resolver was rewritten");
+    (
+        added,
+        resolver,
+        fs::read_to_string(project.pins_path()).unwrap(),
+    )
 }
 
+/// walking a follows path into tack pins is a feature an older resolver can
+/// ignore, so the add goes ahead and leaves the resolver as it is
 #[test]
-fn top_follow_path_refreshes_a_managed_resolver() {
-    assert_eq!(
-        add_top_follow_to("upstream/nixpkgs"),
-        resolver::RESOLVER_NIX
-    );
+fn top_follow_path_leaves_a_managed_resolver_alone() {
+    let (added, _, pins) = add_top_follow_to("upstream/nixpkgs", resolver::TACK_FOLLOWS);
+    added.unwrap();
+    assert!(pins.contains("upstream/nixpkgs"), "{pins}");
 }
 
+/// a managed resolver without a feature the add needs isn't rewritten:
+/// the add refuses, saying to run `tack init --resolver`, and writes
+/// nothing
 #[test]
-fn top_follow_of_a_whole_pin_leaves_the_resolver_alone() {
-    assert_ne!(add_top_follow_to("upstream"), resolver::RESOLVER_NIX);
+fn a_resolver_without_a_needed_feature_refuses_the_add() {
+    let (added, _, pins) = add_top_follow_to("upstream", resolver::TOP_FOLLOWS);
+    let said = added.unwrap_err().to_string();
+    assert!(said.contains("'nixpkgs' uses topFollows"), "{said}");
+    assert!(said.contains("`tack init --resolver`"), "{said}");
+    assert_eq!(pins, UPSTREAM_PINS);
 }
 
 /// whether nix runs here, as it doesn't in the nix build sandbox, where a

@@ -387,3 +387,28 @@ fn relative_paths_of_different_flakes_are_no_duplicates() {
     assert!(dedup.follows.pin.is_empty(), "{dedup:?}");
     assert!(dedup.follows.auto.is_empty(), "{dedup:?}");
 }
+
+/// a `file` pin (C4) needs a resolver that reads it (R6): with a managed
+/// resolver from before that, `tack add --fetch` refuses, saying to run
+/// `tack init --resolver`, and leaves pins.toml, the lock and the resolver
+/// as they were
+#[test]
+fn a_file_pin_is_refused_by_an_older_resolver() {
+    if !nix_or_skip() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let project = new_project(&tmp.path().canonicalize().unwrap());
+    let old = RESOLVER_NIX.replacen(" fileType", "", 1);
+    fs::write(project.resolver_path(), &old).unwrap();
+    let mut args = add_args("empty", "file:///dev/null");
+    args.pin_type = Some(PinType::Fetch);
+
+    let said = report_line(&add(&project, &args).unwrap_err());
+
+    assert!(said.contains("'empty' uses fileType"), "{said}");
+    assert!(said.contains("`tack init --resolver`"), "{said}");
+    assert_eq!(fs::read_to_string(project.pins_path()).unwrap(), "");
+    assert_eq!(fs::read_to_string(project.lock_path()).unwrap(), "{}\n");
+    assert_eq!(fs::read_to_string(project.resolver_path()).unwrap(), old);
+}
