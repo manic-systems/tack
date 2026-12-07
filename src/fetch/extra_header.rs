@@ -144,6 +144,17 @@ fn select(rules: &[Rule], url: &str, reach: Reach) -> Vec<ExtraHeader> {
 }
 
 fn load(project_dir: Option<&Path>) -> Vec<Rule> {
+    from_config(project_dir, "http.extraHeader", rules_of)
+}
+
+/// what `read` makes of the git config git would use for a fetch in
+/// `project_dir`: the repository's there, its includes among it, or the
+/// global and system files, and whether the repository's own is trusted
+fn from_config<T>(
+    project_dir: Option<&Path>,
+    what: &str,
+    read: impl Fn(&File, bool) -> Vec<T>,
+) -> Vec<T> {
     let start = project_dir.and_then(|dir| dir.ancestors().find(|path| path.is_dir()));
     if let Some(dir) = start {
         match gix::discover(dir) {
@@ -151,11 +162,11 @@ fn load(project_dir: Option<&Path>) -> Vec<Rule> {
                 // gix holds includes from outside safe.directory in reduced
                 // trust, where git does not
                 let admitted = repo.git_dir_trust() == Trust::Full;
-                return rules_of(repo.config_snapshot().plumbing(), admitted);
+                return read(repo.config_snapshot().plumbing(), admitted);
             },
             Err(err) if dir.ancestors().any(|path| path.join(".git").exists()) => {
                 record_fetch_warning(format!(
-                    "reading http.extraHeader from the git repository at {}: {err}",
+                    "reading {what} from the git repository at {}: {err}",
                     dir.display()
                 ));
             },
@@ -167,12 +178,79 @@ fn load(project_dir: Option<&Path>) -> Vec<Rule> {
         Ok(globals)
     });
     match globals {
-        Ok(config) => rules_of(&config, true),
+        Ok(config) => read(&config, true),
         Err(err) => {
-            record_fetch_warning(format!("reading http.extraHeader from git config: {err}"));
+            record_fetch_warning(format!("reading {what} from git config: {err}"));
             Vec::new()
         },
     }
+}
+
+/// a `url.<base>.insteadOf` row: a url starting with `prefix` is fetched
+/// from `base` and the rest
+#[derive(Debug)]
+struct Rewrite {
+    prefix: String,
+    base:   String,
+}
+
+static REWRITES: Mutex<BTreeMap<Option<PathBuf>, Arc<[Rewrite]>>> = Mutex::new(BTreeMap::new());
+
+/// `url` as git fetches it: the base of the longest `url.<base>.insteadOf`
+/// prefix it starts with in place of that prefix, so a forge reached
+/// through a rewrite, an oauth2 token in its userinfo say, is the one
+/// whose transport and credentials tack uses, as git's are
+pub(super) fn rewritten(url: &str) -> String {
+    let dir = PROJECT_DIR
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
+    let rewrites = Arc::clone(
+        REWRITES
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .entry(dir.clone())
+            .or_insert_with(|| {
+                from_config(dir.as_deref(), "url.<base>.insteadOf", rewrites_of).into()
+            }),
+    );
+    rewrite(&rewrites, url)
+}
+
+fn rewrite(rewrites: &[Rewrite], url: &str) -> String {
+    rewrites
+        .iter()
+        .filter_map(|row| Some((row, url.strip_prefix(row.prefix.as_str())?)))
+        .max_by_key(|&(row, _)| row.prefix.len())
+        .map_or_else(
+            || url.to_owned(),
+            |(row, rest)| format!("{}{rest}", row.base),
+        )
+}
+
+fn rewrites_of(config: &File, repo_admitted: bool) -> Vec<Rewrite> {
+    let Some(sections) = config.sections_by_name("url") else {
+        return Vec::new();
+    };
+    let mut rows = Vec::new();
+    for section in sections.filter(|section| repo_admitted || is_trusted(section.meta())) {
+        let Some(base) = section
+            .header()
+            .subsection_name()
+            .and_then(|raw| raw.to_str().ok())
+        else {
+            continue;
+        };
+        for written in section.values("insteadOf") {
+            if let Ok(prefix) = written.to_str() {
+                rows.push(Rewrite {
+                    prefix: prefix.to_owned(),
+                    base:   base.to_owned(),
+                });
+            }
+        }
+    }
+    rows
 }
 
 fn rules_of(config: &File, repo_admitted: bool) -> Vec<Rule> {

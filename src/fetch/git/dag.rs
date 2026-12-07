@@ -62,6 +62,7 @@ use crate::fetch::{
     RemoteTag,
     auth::record_fetch_warning,
     error::root_cause,
+    extra_header::rewritten,
     git_http,
 };
 
@@ -853,7 +854,7 @@ fn low_level_transport(parsed_url: gix::Url, url: &str) -> FetchResult<Box<dyn T
         | Scheme::Ext
         | Scheme::Helper(_)
         | Scheme::HelperUrl(_) => {
-            connect::connect(url, connect::Options {
+            connect::connect(rewritten(url).as_str(), connect::Options {
                 version: gix_transport::Protocol::V2,
                 ..Default::default()
             })
@@ -870,7 +871,8 @@ fn parse_object_id(rev: &str) -> FetchResult<gix::ObjectId> {
 }
 
 fn parse_git_url(url: &str) -> FetchResult<gix::Url> {
-    gix::Url::try_from(url)
+    // fetched from where git's url.<base>.insteadOf sends it
+    gix::Url::try_from(rewritten(url).as_str())
         .map_err(|err| FetchError::Transport(format!("parse git url {url}: {err}")))
 }
 
