@@ -9,6 +9,7 @@ use std::{
     env,
     fmt,
     fs,
+    iter,
     mem,
     net::IpAddr,
     path::{
@@ -34,7 +35,10 @@ use super::error::{
     FetchResult,
     one_line,
 };
-use crate::render::printable;
+use crate::render::{
+    printable,
+    without_userinfo,
+};
 
 pub(super) fn token_for_host(host: &str) -> Option<&'static str> {
     let env_token = match host {
@@ -204,27 +208,50 @@ fn http_credentials() -> &'static Mutex<HashMap<String, Option<HttpCredential>>>
     CREDENTIALS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-/// the credential for the repo at `repo` on `host`, kept per repo, as a
-/// helper may answer each repo, or each port, of a host with its own, as
-/// git asks it with the repo's url
-pub(super) fn resolve_http_credential(host: &str, repo: &str) -> Option<HttpCredential> {
-    let mut guard = http_credentials()
+/// the credentials to send a request for the repo at `repo` on `host` with
+/// after a 401, in turn, each looked up only once the one before it is
+/// refused: the one the repo took before, nix.conf's token or netrc's
+/// login for the host, then what git's credential helpers give for the
+/// repo. None for a repo that refused them all before in this run. They're
+/// kept per repo, as a helper may answer each repo, or each port, of a host
+/// with its own, as git asks it with the repo's url
+pub(super) fn retry_credentials<'a>(
+    host: &'a str,
+    repo: &'a str,
+) -> impl Iterator<Item = HttpCredential> + 'a {
+    let cached = http_credentials()
         .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    if let Some(cached) = guard.get(repo) {
-        return cached.clone();
-    }
-    let resolved = ladder_credential(host, repo);
-    guard.insert(repo.to_owned(), resolved.clone());
-    resolved
+        .unwrap_or_else(PoisonError::into_inner)
+        .get(&without_userinfo(repo))
+        .cloned();
+    let refused_all = matches!(cached, Some(None));
+    (!refused_all)
+        .then(move || {
+            cached
+                .flatten()
+                .into_iter()
+                .chain(iter::once_with(move || stored_credential(host)).flatten())
+                .chain(iter::once_with(move || git_helper_credential(repo)).flatten())
+        })
+        .into_iter()
+        .flatten()
 }
 
-fn ladder_credential(host: &str, repo: &str) -> Option<HttpCredential> {
+/// what the repo at `repo` took, sent first from now on, or [`None`] when it
+/// refused every credential, which then isn't sent or looked up again
+pub(super) fn settle_http_credential(repo: &str, taken: Option<HttpCredential>) {
+    http_credentials()
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .insert(without_userinfo(repo), taken);
+}
+
+fn stored_credential(host: &str) -> Option<HttpCredential> {
     #[cfg(test)]
     if let Some(seeded) = test_credential_override(host) {
         return Some(seeded);
     }
-    token_or_netrc_credential(host).or_else(|| git_helper_credential(repo))
+    token_or_netrc_credential(host)
 }
 
 /// git only asks a credential helper after a 401, so a helper login must not
@@ -272,7 +299,7 @@ pub(super) fn cached_http_credential(repo: &str) -> Option<HttpCredential> {
     http_credentials()
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
-        .get(repo)
+        .get(&without_userinfo(repo))
         .cloned()
         .flatten()
 }
