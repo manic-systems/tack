@@ -56,6 +56,7 @@ fn scan_flake(raw: &str, omit: &OmitPolicy, follow: &FollowPolicy) -> super::Sca
         flake_lock: Some(raw.to_owned()),
         tack_pins:  None,
         tack_lock:  None,
+        tack_dir:   None,
     }
     .scan(&["top".to_owned()], omit, follow, PinType::Flake)
 }
@@ -184,6 +185,7 @@ fn inherited_follow_is_immune_to_nested_exclusion() {
                 .to_owned(),
         ),
         tack_lock:  None,
+        tack_dir:   None,
     }
     .scan(&["top".to_owned()], &omit, &follow, PinType::Fetch);
 
@@ -201,6 +203,7 @@ fn unwired_pin_blocks_inherited_policy() {
         flake_lock: None,
         tack_pins:  Some("[inputs.drop]\nurl = \"github:o/drop\"\n".to_owned()),
         tack_lock:  None,
+        tack_dir:   None,
     };
 
     for pin_type in [PinType::Flake, PinType::Fetch] {
@@ -224,6 +227,7 @@ fn consumer_keep_undoes_nested_omit() {
                 .to_owned(),
         ),
         tack_lock:  None,
+        tack_dir:   None,
     }
     .scan(&["top".to_owned()], &omit, &follow, PinType::Fetch);
 
@@ -245,6 +249,7 @@ fn nested_keep_cannot_undo_consumer_omit() {
                 .to_owned(),
         ),
         tack_lock:  None,
+        tack_dir:   None,
     }
     .scan(&["top".to_owned()], &omit, &follow, PinType::Fetch);
 
@@ -369,4 +374,47 @@ fn scans_of_two_directories_of_a_source_are_cached_apart() {
         }
     };
     assert_ne!(target(None).key(), target(Some("sub")).key());
+}
+
+/// a tree on disk (a patched tree, a path pin) is read in place, and a
+/// relative path pin of its `.tack` is relative to that `.tack`, as the
+/// resolver reads it
+#[test]
+fn trees_on_disk_are_scanned_in_place() {
+    let tmp = tempfile::tempdir().unwrap();
+    write(tmp.path(), "sub/flake.lock", &flake_lock_at("local"));
+    write(
+        tmp.path(),
+        "sub/.tack/pins.toml",
+        "[inputs.x]\nurl = \"path:../x\"\n",
+    );
+    write(
+        tmp.path(),
+        "sub/.tack/pins.lock.json",
+        r#"{"x": {"type": "path", "path": "../x"}}"#,
+    );
+    let (omit, follow) = policies("[inputs.e]\nurl = \"github:o/e\"\n", &[], &[]);
+    let target = ScanTarget {
+        path:       vec!["e".to_owned()],
+        source:     SourceRef::Dir(tmp.path().to_owned()),
+        submodules: false,
+        dir:        Some("sub".to_owned()),
+        pin_type:   PinType::Flake,
+        omit:       omit.clone(),
+        follow:     follow.clone(),
+        ancestors:  BTreeSet::new(),
+    };
+
+    let loaded = target.load_documents().unwrap();
+    let result = loaded
+        .documents
+        .scan(&["e".to_owned()], &omit, &follow, PinType::Flake);
+
+    // a path pin's identity is its path
+    assert_eq!(revs(&result), ["local", "../x"]);
+    let nested = tmp.path().join("sub/.tack/../x");
+    assert!(matches!(
+        result.transitive[0].source,
+        SourceRef::Dir(ref root) if *root == nested
+    ));
 }
