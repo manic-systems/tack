@@ -77,6 +77,14 @@ pub struct Forge {
 
 impl Forge {
     pub fn from_locked(node: &LockedNode) -> Option<Self> {
+        // raw files are the superproject's, and nix evaluates the tree with
+        // its submodules, so only that tree can say what's in it
+        if matches!(*node, LockedNode::Git {
+            submodules: true,
+            ..
+        }) {
+            return None;
+        }
         let (base, authoritative, credential_host, scheme) = match *node {
             LockedNode::Github {
                 ref owner,

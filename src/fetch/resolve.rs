@@ -2,6 +2,7 @@
 
 use std::{
     borrow::Cow,
+    ffi::OsStr,
     fs::{
         self,
         File,
@@ -28,6 +29,7 @@ use misstep::{
     bail,
 };
 use pound::ArgValue as _;
+use serde::de::IgnoredAny;
 use tempfile::TempDir;
 use ureq::{
     Body,
@@ -1110,7 +1112,7 @@ fn read_locked_file(node: &LockedNode, path: &str, full_tree: bool) -> Result<Op
     let mut anonymous_miss = None;
     if let (Some(forge), Some(rev)) = (Forge::from_locked(node), node.forge_rev()) {
         match forge_raw_file(&forge, rev, path) {
-            Ok(raw) => return Ok(Some(raw)),
+            Ok(raw) if reads_as_its_kind(path, &raw) => return Ok(Some(raw)),
             // a repo that reads at this rev hides nothing, so its miss is
             // real. One where nothing reads may be private, gone, or a forge
             // whose raw files don't answer, so git asks the repo itself,
@@ -1119,8 +1121,10 @@ fn read_locked_file(node: &LockedNode, path: &str, full_tree: bool) -> Result<Op
             Err(FetchError::NotFound { .. }) if forge_miss_untrusted(&forge) => {
                 anonymous_miss = Some(forge);
             },
-            // ssh remotes and private repos have no raw file url that answers
-            Err(_) => {},
+            // ssh remotes and private repos have no raw file url that
+            // answers, and a symlinked file reads raw as its target's path,
+            // which the tree follows
+            Ok(_) | Err(_) => {},
         }
     }
     let found = if full_tree {
@@ -1131,6 +1135,16 @@ fn read_locked_file(node: &LockedNode, path: &str, full_tree: bool) -> Result<Op
     match anonymous_miss {
         Some(forge) => found.with_context(|| private_repo_hint(forge.base())),
         None => found,
+    }
+}
+
+/// whether `raw` parses as the kind of file `path` names, JSON or TOML, as
+/// a symlink's raw text, its target's path, doesn't
+fn reads_as_its_kind(path: &str, raw: &str) -> bool {
+    match Path::new(path).extension().and_then(OsStr::to_str) {
+        Some("json" | "lock") => serde_json::from_str::<IgnoredAny>(raw).is_ok(),
+        Some("toml") => raw.parse::<toml_edit::DocumentMut>().is_ok(),
+        _ => true,
     }
 }
 

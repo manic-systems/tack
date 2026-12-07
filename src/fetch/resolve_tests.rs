@@ -1,5 +1,13 @@
 // SPDX-License-Identifier: EUPL-1.2
 
+use std::sync::{
+    Arc,
+    atomic::{
+        AtomicBool,
+        Ordering,
+    },
+};
+
 use serde_json::json;
 
 use super::{
@@ -133,4 +141,42 @@ fn a_raw_miss_beside_a_file_that_reads_is_believed() {
     });
     let found = locked_file(&git_node_at(&format!("{base}/repo.git")), "flake.lock");
     assert_eq!(found.unwrap(), None);
+}
+
+/// a symlinked flake.lock reads raw as its target's path, which isn't the
+/// file: the tree is asked, which follows the link, rather than the path
+/// being parsed as the lock
+#[test]
+fn a_raw_symlink_is_left_to_the_tree() {
+    let base = answering(|request| {
+        request
+            .contains("/raw/commit/")
+            .then(|| ("200 OK", "nix/flake.lock".to_owned()))
+    });
+    let found = locked_file(&git_node_at(&format!("{base}/repo.git")), "flake.lock");
+    assert!(found.is_err(), "{found:?}");
+}
+
+/// raw files are a superproject's, so a pin with submodules is read from
+/// its tree, never from them
+#[test]
+fn a_pin_with_submodules_reads_no_raw_file() {
+    let raw_asked = Arc::new(AtomicBool::new(false));
+    let asked = Arc::clone(&raw_asked);
+    let base = answering(move |request| {
+        request.contains("/raw/commit/").then(|| {
+            asked.store(true, Ordering::SeqCst);
+            ("200 OK", "{}".to_owned())
+        })
+    });
+    let pin = node(json!({
+        "type": "git",
+        "url": format!("{base}/repo.git"),
+        "rev": "1111111111111111111111111111111111111111",
+        "narHash": "sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+        "submodules": true,
+    }));
+    let found = locked_file(&pin, "flake.lock");
+    assert!(found.is_err(), "{found:?}");
+    assert!(!raw_asked.load(Ordering::SeqCst));
 }
