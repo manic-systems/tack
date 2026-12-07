@@ -117,7 +117,7 @@ fn unknown_lock_types_stay_visible() {
     assert!(matches!(inputs[0].target, TreeTarget::Unknown(ref kind) if kind == "sourcehut"));
 }
 
-fn pin(name: &str) -> pins::Input {
+fn pin_named(name: &str) -> pins::Input {
     pins::Input {
         name:        name.to_owned(),
         url:         format!("github:o/{name}"),
@@ -160,7 +160,7 @@ fn dep_lock() -> FlakeLock {
 
 fn wired(lock: &FlakeLock, target: &str) -> Vec<TreeInput> {
     let all_follow = BTreeMap::from([("dep".to_owned(), target.to_owned())]);
-    let input = pin("p");
+    let input = pin_named("p");
     let omit = BTreeSet::new();
     Walk::new(lock, Wiring::for_pin(&input, &all_follow, &omit)).inputs(lock.root(), 0)
 }
@@ -192,4 +192,57 @@ fn all_follow_onto_a_pin_skips_its_own_inputs() {
         TreeTarget::Locked { .. }
     ));
     assert!(follows(find(children(find(&inputs, "mid")), "dep"), "p"));
+}
+
+fn pin(raw: &str) -> pins::Input {
+    pins::PinsDoc::parse(raw)
+        .unwrap()
+        .inputs()
+        .unwrap()
+        .pop()
+        .unwrap()
+}
+
+/// a flake.lock in `dir` whose one input `u` locks `github:o/<repo>`
+fn write_flake_lock(dir: &Path, repo: &str) {
+    let mut nodes = Map::new();
+    nodes.insert("root".to_owned(), json!({"inputs": {"u": "u"}}));
+    nodes.insert("u".to_owned(), json!({"locked": github(repo)}));
+    let lock = json!({"version": 7_u8, "root": "root", "nodes": nodes});
+    fs::create_dir_all(dir).unwrap();
+    fs::write(dir.join("flake.lock"), lock.to_string()).unwrap();
+}
+
+fn tree_of(input: &pins::Input, raw_lock: &Value, tack_dir: &Path) -> (PinTree, Option<String>) {
+    let lock = LockFile::parse(&raw_lock.to_string()).unwrap();
+    pin_tree(input, &BTreeMap::new(), &BTreeSet::new(), &lock, tack_dir)
+}
+
+fn urls(inputs: &[TreeInput]) -> Vec<&str> {
+    inputs
+        .iter()
+        .filter_map(|input| {
+            if let TreeTarget::Locked { ref source, .. } = input.target {
+                Some(source.url.as_str())
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+/// the resolver reads a path pin's flake.lock from disk, relative to `.tack`
+#[test]
+fn path_pins_show_their_inputs() {
+    let tmp = tempfile::tempdir().unwrap();
+    write_flake_lock(&tmp.path().join("c/sub"), "u");
+    let input = pin("[inputs.c]\nurl = \"path:./c\"\ndir = \"sub\"\n");
+    let lock = json!({"c": {"type": "path", "path": "../c"}});
+
+    let tack_dir = tmp.path().join(".tack");
+    fs::create_dir_all(&tack_dir).unwrap();
+    let (tree, warning) = tree_of(&input, &lock, &tack_dir);
+
+    assert_eq!(warning, None);
+    assert_eq!(urls(&tree.inputs), ["github:o/u"]);
 }

@@ -13,6 +13,7 @@ use std::{
         self,
         ErrorKind,
     },
+    path::Path,
 };
 
 use misstep::{
@@ -22,6 +23,7 @@ use misstep::{
 
 use super::{
     Selection,
+    local,
     select,
 };
 use crate::{
@@ -31,6 +33,7 @@ use crate::{
         FlakeInputRef,
         FlakeLock,
         LockFile,
+        LockedNode,
     },
     pins::{
         self,
@@ -61,7 +64,7 @@ pub fn tree(project: &Project, selection: Selection<'_>) -> Result<TreeReport> {
     let lock = project.load_lock()?;
     let selected = select(&doc, &all, selection)?;
     let trees = dispatcher::ordered(selected, TREE_IN_FLIGHT, |_, input| {
-        pin_tree(input, &all_follow, &omit_inputs, &lock)
+        pin_tree(input, &all_follow, &omit_inputs, &lock, project.dir())
     });
 
     let mut warnings = Vec::new();
@@ -94,6 +97,7 @@ fn pin_tree(
     all_follow: &BTreeMap<String, String>,
     omit_inputs: &BTreeSet<String>,
     lock: &LockFile,
+    tack_dir: &Path,
 ) -> (PinTree, Option<String>) {
     let locked = lock.get(&input.name);
     let mut tree = PinTree {
@@ -118,7 +122,7 @@ fn pin_tree(
     );
     let parsed = patched_file(lock, &input.name, &path)
         .and_then(|found| {
-            found.map_or_else(|| fetch::locked_file(node, &path), |raw| Ok(Some(raw)))
+            found.map_or_else(|| locked_file(node, &path, tack_dir), |raw| Ok(Some(raw)))
         })
         .and_then(|raw| {
             raw.map(|body| {
@@ -177,6 +181,18 @@ fn patched_file(lock: &LockFile, name: &str, path: &str) -> Result<Option<String
                 .erase()
         },
     }
+}
+
+/// a path pin's file from disk, any other pin's from its locked source
+fn locked_file(node: &LockedNode, path: &str, tack_dir: &Path) -> Result<Option<String>> {
+    local::path_pin_root(node, tack_dir).map_or_else(
+        || fetch::locked_file(node, path),
+        |root| {
+            local::read_in_tree(&root, path)
+                .with_context(|| format!("read {path} in {}", root.display()))
+                .erase()
+        },
+    )
 }
 
 /// the resolver applies a pin's own follows on its first level only, and

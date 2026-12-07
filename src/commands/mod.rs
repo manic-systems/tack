@@ -64,6 +64,7 @@ mod convert;
 mod dedup;
 mod edit;
 mod init;
+mod local;
 mod patch;
 mod signer;
 mod tree;
