@@ -13,23 +13,19 @@ use misstep::{
 };
 use serde::Deserialize;
 
-use crate::{
-    pins::{
-        self,
-        AddInputOpts,
-        PinType,
-        PinsDoc,
-    },
-    project::Project,
+use crate::pins::{
+    self,
+    AddInputOpts,
+    PinType,
+    PinsDoc,
 };
 
-pub(super) fn convert(project: &Project, flake_path: &Path) -> Result<usize> {
+/// `starter` with the inputs of the flake at `flake_path` imported, and how
+/// many it imported; it writes nothing, so a convert that fails part way
+/// leaves no file behind
+pub(super) fn convert(starter: &str, flake_path: &Path) -> Result<(PinsDoc, usize)> {
     let inputs = eval_inputs(flake_path)?;
-    if inputs.is_empty() {
-        return Ok(0);
-    }
-
-    let mut doc = project.load_pins()?;
+    let mut doc = PinsDoc::parse(starter)?;
     let mut added = 0;
     let mut pending = Vec::new();
     for (name, input) in inputs {
@@ -65,8 +61,7 @@ pub(super) fn convert(project: &Project, flake_path: &Path) -> Result<usize> {
         added += 1;
     }
     added += add_top_follows(&mut doc, pending)?;
-    project.save_pins(&doc)?;
-    Ok(added)
+    Ok((doc, added))
 }
 
 /// a top-level follow can name another, so each pass keeps the ones that

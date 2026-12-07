@@ -29,6 +29,11 @@ use crate::{
 };
 
 pub fn init(project: &Project, request: InitRequest) -> Result<()> {
+    init_in(project, request, &env::current_dir()?)
+}
+
+/// init with `cwd` as the directory whose flake.nix it converts or wires
+fn init_in(project: &Project, request: InitRequest, cwd: &Path) -> Result<()> {
     let InitRequest {
         force,
         resolver: resolver_only,
@@ -48,7 +53,6 @@ pub fn init(project: &Project, request: InitRequest) -> Result<()> {
         return write_resolver(project.dir(), &rp, force);
     }
 
-    let cwd = env::current_dir()?;
     let flake_path = cwd.join("flake.nix");
     if convert && !flake_path.exists() {
         user_bail!("no flake.nix to convert in {}", cwd.display());
@@ -63,8 +67,18 @@ pub fn init(project: &Project, request: InitRequest) -> Result<()> {
             user_bail!("{} already exists (use --force)", clash.join(", "));
         }
     }
+    // a convert is done before any file is written, so one that fails leaves
+    // nothing behind
+    let converted = if convert {
+        Some(super::convert::convert(STARTER_TOML, &flake_path)?)
+    } else {
+        None
+    };
     fs::create_dir_all(project.dir())?;
-    project::write_atomic(&pt, STARTER_TOML)?;
+    match converted {
+        Some((ref doc, _)) => project.save_pins(doc)?,
+        None => project::write_atomic(&pt, STARTER_TOML)?,
+    }
     if !lp.exists() {
         project::write_atomic(&lp, "{}\n")?;
     }
@@ -76,15 +90,15 @@ pub fn init(project: &Project, request: InitRequest) -> Result<()> {
     println!("  pins.lock.json  written by `tack update`");
     println!("  default.nix     `import ./.tack` from your flake/config");
 
-    if convert {
-        match super::convert::convert(project, &flake_path)? {
+    if let Some((_, added)) = converted {
+        match added {
             0 => println!("  flake.nix       no inputs to import"),
             1 => println!("  pins.toml       imported 1 input from flake.nix"),
             n => println!("  pins.toml       imported {n} inputs from flake.nix"),
         }
     }
 
-    flake_awareness(flake, project)?;
+    flake_awareness(flake, project, cwd)?;
     Ok(())
 }
 
@@ -118,8 +132,7 @@ fn write_resolver(dir: &Path, path: &Path, force: bool) -> Result<()> {
     Ok(())
 }
 
-fn flake_awareness(scaffold: bool, project: &Project) -> Result<()> {
-    let cwd = env::current_dir()?;
+fn flake_awareness(scaffold: bool, project: &Project, cwd: &Path) -> Result<()> {
     let path = cwd.join("flake.nix");
 
     if !path.exists() {
@@ -186,3 +199,7 @@ regular flakes override your pins, thread both through outputs:
 then set `[tack] recomposable = true` in .tack/pins.toml."
     );
 }
+
+#[cfg(test)]
+#[path = "init_tests.rs"]
+mod tests;
