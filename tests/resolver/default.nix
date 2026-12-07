@@ -292,4 +292,16 @@ assert
   toString flakes.implicit.x == nodes
   && builtins.attrNames flakes.implicit.inputs == [ "x" ]
   && builtins.attrNames flakes.selfinput.inputs == [ "x" ];
+# config that does nothing warns, and evaluates as it did; the warnings are
+# kept as data for these asserts
+assert
+  let
+    noop = resolver { resolverDir = ./noop; };
+    nodes = noop._patched.__tack_nodes;
+  in
+  toString noop.up.dep == replacement
+  && toString noop.up.plain == original
+  && builtins.length noop._patched.__tack_warnings == 1
+  && builtins.length nodes.up.warnings == 3
+  && builtins.length nodes.fx.warnings == 2;
 true

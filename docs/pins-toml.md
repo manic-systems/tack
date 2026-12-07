@@ -232,7 +232,7 @@ url     = "gh:hyprwm/hypridle"
 follows = { nixpkgs = "nixpkgs", hyprlang = "hyprland/hyprlang" }
 ````
 
-the key is the name of one of this pin's own direct inputs (use [`[all_follow]`](#all_follow) for treewide).
+the key is the name of one of this pin's own direct inputs (use [`[all_follow]`](#all_follow) for treewide). a key naming none of them, or one following the pin's own input of that name (`x = "thispin/x"`, which keeps nothing from an `[all_follow]` rule: use [`exclude_follow`](#exclude_follow)), does nothing, and evaluating the pin warns. so do follows and omits on a fixed pin.
 
 the value is a pin name, optionally followed by `/`-separated inputs to walk into another pin's inputs (similar to flake follows).
 
@@ -493,7 +493,7 @@ nixpkgs = ["nixpkgs-stable", "nixpkgs-unstable"]
 
 a string maps the key (an input name) to a target pin.
 
-an array makes the key the target, and maps every member to it.
+an array makes the key the target, and maps every member to it. its key is a pin, so it can't be scoped with `flake:` or `tack:` (scope the aliases instead); evaluating one that is warns.
 
 the target syntax is identical to [`follows`](#follows), including input-type scoping.
 

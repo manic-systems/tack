@@ -397,7 +397,18 @@ let
           throw "tack: ${location} has both '${elemAt (scopedName clash) 1}' and '${clash}', keep only one";
 
       # a variant drops some rules, but other pins still follow what they did
-      allRules = normalizeRules all_follow_raw;
+      allRules = warnAll ruleWarnings (normalizeRules all_follow_raw);
+      ruleWarnings =
+        map
+          (
+            key:
+            "tack: all_follow.\"${key}\" = [ ... ] makes '${key}' a pin to follow, not a scoped rule; write the target unscoped and scope its aliases"
+          )
+          (
+            filter (key: isList all_follow_raw.${key} && match "(flake|tack):.*" key != null) (
+              attrNames all_follow_raw
+            )
+          );
       all_follow = removeAttrs allRules __without;
 
       # flatten `target = [aliases]` rows alongside `alias = "target"` rows
@@ -1015,19 +1026,35 @@ let
 
       # a pin's own follows, but those onto its own input of that name, which
       # do nothing
+      sameEdgeOf =
+        { name, pin }:
+        let
+          local = pin.follows or { };
+        in
+        filter (
+          k:
+          let
+            m = match "(flake|tack):(.*)" k;
+          in
+          flattenTarget [ ] local.${k} == "${name}/${if m == null then k else elemAt m 1}"
+        ) (if isAttrs local then attrNames local else [ ]);
       levelFollowsOf =
         { name, pin }:
         let
           local = pin.follows or { };
-          sameEdge = filter (
-            k:
-            let
-              m = match "(flake|tack):(.*)" k;
-            in
-            flattenTarget [ ] local.${k} == "${name}/${if m == null then k else elemAt m 1}"
-          ) (if isAttrs local then attrNames local else [ ]);
         in
-        if isAttrs local then removeAttrs local sameEdge else local;
+        if isAttrs local then
+          removeAttrs local (sameEdgeOf {
+            inherit name pin;
+          })
+        else
+          local;
+
+      # warnings for config that does nothing. a variant reads the same
+      # config, so only this resolver's own call warns
+      warnAll =
+        messages: value:
+        if __without != [ ] then value else foldl' (value: message: warn message value) value messages;
 
       # the pin follows that a follow onto `pin/key/...` walks next: the key's
       # own follows on that pin's level, unless a consumer's overrides it
@@ -1484,6 +1511,8 @@ let
           omit,
           levelFollows,
           deepFollows,
+          # the flake inputs beside its tack pins, if it's a flake
+          flakeNames ? { },
         }:
         let
           tackPinsPath = dir + "/.tack/pins.toml";
@@ -1521,6 +1550,40 @@ let
           needed = direct || propagated.active;
           # policy for deeper levels may match nothing below, so only a direct override warns
           blocked = hasTack && direct && !supportsOverrides;
+          # a pin's own follows apply to its own inputs alone
+          local = if isAttrs (levelFollows.local or null) then levelFollows.local else { };
+          matches =
+            key:
+            let
+              m = match "(flake|tack):(.*)" key;
+              name = if m == null then key else elemAt m 1;
+            in
+            if m == null then
+              flakeNames ? ${name} || tackInputs ? ${name}
+            else if head m == "flake" then
+              flakeNames ? ${name}
+            else
+              tackInputs ? ${name};
+          unmatched = filter (key: !matches key) (attrNames local);
+          warnings =
+            map (
+              name:
+              "tack: ${toString dir}: '${name}' is a top-level follow of '${tackInputs.${name}.follows}' there, so following it replaces '${name}' alone; follow '${tackInputs.${name}.follows}' to rewire both"
+            ) aliased
+            ++ map (
+              key:
+              let
+                m = match "(flake|tack):(.*)" key;
+                what =
+                  if m == null then
+                    "flake input or tack pin '${key}'"
+                  else if head m == "flake" then
+                    "flake input '${elemAt m 1}'"
+                  else
+                    "tack pin '${elemAt m 1}'";
+              in
+              "tack: ${levelFollows.localLocation}.${key} does nothing, ${toString dir} has no ${what}"
+            ) unmatched;
         in
         {
           inherit
@@ -1529,22 +1592,17 @@ let
             supportsOverrides
             direct
             needed
+            warnings
             ;
           overrides = effectiveTackOverrides // propagated.override;
           report =
             value:
-            foldl'
-              (
-                value: name:
-                warn "tack: ${toString dir}: '${name}' is a top-level follow of '${tackInputs.${name}.follows}' there, so following it replaces '${name}' alone; follow '${tackInputs.${name}.follows}' to rewire both" value
-              )
-              (
-                if blocked then
-                  trace "tack: ${dir}: not marked recomposable (set [tack] recomposable = true); overrides will not reach upstream" value
-                else
-                  value
-              )
-              aliased;
+            warnAll warnings (
+              if blocked then
+                trace "tack: ${dir}: not marked recomposable (set [tack] recomposable = true); overrides will not reach upstream" value
+              else
+                value
+            );
         };
 
       # the parts of a path inside a tree, or null where `..` leaves it
@@ -1739,6 +1797,7 @@ let
           tackCall = tackCallFor {
             dir = flakeDir;
             inherit omit levelFollows deepFollows;
+            flakeNames = declaredInputs;
           };
           flakeLevel = intersectAttrs declaredInputs (followNodesForSide {
             side = "flake";
@@ -1781,6 +1840,7 @@ let
           node = {
             value = result;
             inputs = callerNodes;
+            inherit (tackCall) warnings;
             # flake inputs locked to the empty file, which only stand in for its
             # same-named pins (see flakeInputs), so a bare walk takes the pin quietly
             placeholders = filter (
@@ -1898,21 +1958,23 @@ let
         in
         # only override tack files within a `fetch`, since there's no flake.lock
         builtins.seq omit {
-          value =
+          value = tackCall.report (
             if forward then
               let
                 upstream = import (path + "/.tack");
               in
               # old resolvers return a plain attrset, not a callable functor
               if upstream ? __functor then
-                tackCall.report (resolver // { outPath = path; })
+                resolver // { outPath = path; }
               else if tackCall.direct then
                 trace "tack: ${path}: upstream .tack predates override support; overrides will not reach it" path
               else
                 path
             else
-              tackCall.report path;
+              path
+          );
           inputs = { };
+          inherit (tackCall) warnings;
           tackInputs = tackNodesOf {
             dir = path;
             inherit tackCall;
@@ -1936,51 +1998,84 @@ let
             value = pin.exclude_follow or [ ];
             location = "inputs.${name}.exclude_follow";
           };
-        in
-        builtins.deepSeq
-          [
-            omit
-            follows
-            excludeFollow
-          ]
-          (
-            if pinType == "fixed" then
-              inputNode (fetchFixed {
-                inherit name;
-                entry = lock.${name};
+          bare =
+            key:
+            let
+              m = match "(flake|tack):(.*)" key;
+            in
+            if m == null then key else elemAt m 1;
+          warnings =
+            map
+              (
+                key:
+                "tack: inputs.${name}.follows.${key} = \"${follows.${key}}\" does nothing, that is ${name}'s own ${bare key}; to keep it from an [all_follow] rule, use exclude_follow = [ \"${key}\" ]"
+              )
+              (sameEdgeOf {
+                inherit name pin;
               })
-            else
-              let
-                sourceInfo =
-                  if (pin.patches or [ ]) == [ ] then fetchPin name else fetchPatched { inherit name pin; };
-                subdir = if pin ? dir then "/" + pin.dir else "";
-                node = lock.${name} or { };
-              in
-              if pinType == "flake" then
-                evalTopFlake {
-                  inherit
-                    sourceInfo
-                    name
-                    pin
-                    omit
-                    ;
-                }
-              # archive is only locked for trees without .tack
-              else if
-                pinFetchMode pin == "build" && node.archive or null != null && (pin.patches or [ ]) == [ ]
-              then
-                inputNode (fetchArchive node + subdir)
+            ++ (
+              if pinType == "fixed" then
+                map (key: "tack: inputs.${name}.${key} does nothing, a fixed pin has no inputs") (
+                  filter (key: pin ? ${key}) [
+                    "follows"
+                    "exclude_follow"
+                    "omit_inputs"
+                    "keep_inputs"
+                  ]
+                )
               else
-                evalFetch {
-                  inherit
-                    sourceInfo
-                    name
-                    pin
-                    subdir
-                    omit
-                    ;
-                }
-          );
+                [ ]
+            );
+          withWarnings = node: node // { warnings = warnings ++ node.warnings or [ ]; };
+        in
+        warnAll warnings (
+          withWarnings (
+            builtins.deepSeq
+              [
+                omit
+                follows
+                excludeFollow
+              ]
+              (
+                if pinType == "fixed" then
+                  inputNode (fetchFixed {
+                    inherit name;
+                    entry = lock.${name};
+                  })
+                else
+                  let
+                    sourceInfo =
+                      if (pin.patches or [ ]) == [ ] then fetchPin name else fetchPatched { inherit name pin; };
+                    subdir = if pin ? dir then "/" + pin.dir else "";
+                    node = lock.${name} or { };
+                  in
+                  if pinType == "flake" then
+                    evalTopFlake {
+                      inherit
+                        sourceInfo
+                        name
+                        pin
+                        omit
+                        ;
+                    }
+                  # archive is only locked for trees without .tack
+                  else if
+                    pinFetchMode pin == "build" && node.archive or null != null && (pin.patches or [ ]) == [ ]
+                  then
+                    inputNode (fetchArchive node + subdir)
+                  else
+                    evalFetch {
+                      inherit
+                        sourceInfo
+                        name
+                        pin
+                        subdir
+                        omit
+                        ;
+                    }
+              )
+          )
+        );
 
       # undeclared lock entries are synthesised into toplevels by auto-dedup
       # only when referenced as [all_follow] targets
@@ -2065,6 +2160,9 @@ let
                 };
                 # follows from a consumer (see followStep), skipped by nix-build
                 __tack_nodes = nodes;
+                # what this resolver's own config does to no effect; each
+                # node holds its own
+                __tack_warnings = ruleWarnings;
               };
               __functor = _: { ... }@args: call ({ inherit resolverDir; } // args);
             }
