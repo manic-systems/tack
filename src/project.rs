@@ -167,7 +167,7 @@ impl Project {
             }
         })?;
         let known_types = [
-            "github", "gitlab", "git", "tarball", "fixed", "indirect", "path",
+            "github", "gitlab", "git", "tarball", "file", "fixed", "indirect", "path",
         ];
         for (name, value) in lock.unknown_nodes_with_values() {
             let tag = value.get("type").and_then(|val| val.as_str());

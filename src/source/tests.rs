@@ -42,3 +42,23 @@ fn flake_query_splits_dir_and_submodules_from_the_url() {
     let clash = query.dir_with("p", Some("c")).unwrap_err();
     assert!(format!("{clash}").contains("keep one"), "{clash}");
 }
+
+/// a `file://` url, or one written `file+https://`, is one file, as nix
+/// has it
+#[test]
+fn a_file_url_is_one_file() {
+    assert_eq!(
+        "file:///dev/null".parse::<super::Source>().unwrap(),
+        super::Source::File {
+            url: "file:///dev/null".to_owned(),
+        }
+    );
+    assert_eq!(
+        "file+https://example.org/notes.txt"
+            .parse::<super::Source>()
+            .unwrap(),
+        super::Source::File {
+            url: "https://example.org/notes.txt".to_owned(),
+        }
+    );
+}

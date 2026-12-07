@@ -117,3 +117,21 @@ fn rewritten(lock: &LockFile) -> Value {
     lock.save(&path).unwrap();
     serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap()
 }
+
+/// a `file` entry, as nix locks a `file:` url, is one tack reads and
+/// rewrites, not an unrecognized one
+#[test]
+fn a_file_entry_is_a_lock_type_of_its_own() {
+    let raw = json!({
+        "empty": {
+            "type": "file", "url": "file:///dev/null",
+            "narHash": super::EMPTY_FILE_HASH,
+        },
+    });
+    let lock = LockFile::parse(&raw.to_string()).unwrap();
+    assert_eq!(lock.unknown_nodes().count(), 0);
+    let node = lock.get("empty").unwrap();
+    assert_eq!(node.kind(), "file");
+    assert_eq!(node.hash(), Some(super::EMPTY_FILE_HASH));
+    assert_eq!(rewritten(&lock), raw);
+}

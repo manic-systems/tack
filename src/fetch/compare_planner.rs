@@ -323,7 +323,7 @@ impl CompareSource {
                     url: target.url.into_owned(),
                 })
             },
-            Source::Tarball { .. } | Source::Path { .. } => None,
+            Source::Tarball { .. } | Source::File { .. } | Source::Path { .. } => None,
         }
     }
 

@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: EUPL-1.2
 
-use std::fs;
+use std::{
+    collections::BTreeMap,
+    fs,
+};
 
 use super::{
     add,
@@ -8,6 +11,11 @@ use super::{
 };
 use crate::{
     cli::AddArgs,
+    commands::tests::nix_or_skip,
+    lock::{
+        EMPTY_FILE_HASH,
+        LockedNode,
+    },
     pins::PinType,
     project::Project,
 };
@@ -75,4 +83,34 @@ fn add_takes_dir_and_submodules_out_of_a_flake_url() {
     clash.dir = Some("b".to_owned());
     let err = url_fields(&clash, PinType::Flake, "github:o/r?dir=a").unwrap_err();
     assert!(format!("{err}").contains("keep one"), "{err}");
+}
+
+/// `tack add --fetch` of a `file://` url locks it as nix locks a `file`
+/// input, and a flake pin of one is refused, as it has no flake.nix
+#[test]
+fn an_added_file_is_locked_as_nix_locks_it() {
+    if !nix_or_skip() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let project = Project::at(tmp.path().join(".tack"));
+    fs::create_dir_all(project.dir()).unwrap();
+    fs::write(project.pins_path(), "").unwrap();
+    fs::write(project.lock_path(), "{}\n").unwrap();
+
+    let flake = add(&project, &add_args("empty", "file:///dev/null")).unwrap_err();
+    assert!(format!("{flake}").contains("no flake.nix"), "{flake}");
+
+    let mut args = add_args("empty", "file:///dev/null");
+    args.pin_type = Some(PinType::Fetch);
+    add(&project, &args).unwrap();
+    let lock = project.load_lock().unwrap();
+    assert_eq!(lock.get("empty").unwrap(), &LockedNode::File {
+        url:           "file:///dev/null".to_owned(),
+        nar_hash:      Some(EMPTY_FILE_HASH.to_owned()),
+        last_modified: None,
+        extra:         BTreeMap::new(),
+    });
+    let inputs = project.load_pins().unwrap().inputs().unwrap();
+    assert_eq!(inputs[0].url, "file:///dev/null");
 }

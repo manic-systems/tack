@@ -530,6 +530,18 @@ pub enum LockedNode {
         #[serde(flatten)]
         extra:         ExtraFields,
     },
+    /// one file, as nix locks a `file:` url or a non-archive download: its
+    /// tree is the file itself, so it holds no flake.nix or .tack
+    #[serde(rename = "file")]
+    File {
+        url:           String,
+        #[serde(rename = "narHash", skip_serializing_if = "Option::is_none")]
+        nar_hash:      Option<String>,
+        #[serde(rename = "lastModified", skip_serializing_if = "Option::is_none")]
+        last_modified: Option<i64>,
+        #[serde(flatten)]
+        extra:         ExtraFields,
+    },
     #[serde(rename = "fixed")]
     Fixed {
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -783,6 +795,7 @@ impl LockedNode {
             Self::Gitlab { .. } => "gitlab",
             Self::Git { .. } => "git",
             Self::Tarball { .. } => "tarball",
+            Self::File { .. } => "file",
             Self::Fixed { .. } => "fixed",
             Self::Indirect { .. } => "indirect",
             Self::Path { .. } => "path",
@@ -792,6 +805,12 @@ impl LockedNode {
     pub fn resolved_identity(&self) -> Option<LockIdentity<'_>> {
         match self {
             Self::Tarball { url, .. } => Some(LockIdentity::ImmutableUrl(url)),
+            Self::File { url, nar_hash, .. } => {
+                nar_hash
+                    .as_deref()
+                    .map(LockIdentity::ContentHash)
+                    .or(Some(LockIdentity::SourceUrl(url)))
+            },
             Self::Fixed { sha256, .. } => sha256.as_deref().map(LockIdentity::ContentHash),
             Self::Github { rev, .. } | Self::Gitlab { rev, .. } | Self::Git { rev, .. } => {
                 rev.as_deref().map(LockIdentity::Rev)
@@ -811,6 +830,7 @@ impl LockedNode {
                     .map(LockIdentity::Rev)
                     .or(Some(LockIdentity::ImmutableUrl(url)))
             },
+            Self::File { url, .. } => Some(LockIdentity::SourceUrl(url)),
             Self::Fixed { url, sha256, .. } => {
                 url.as_deref()
                     .map(LockIdentity::SourceUrl)
@@ -831,6 +851,7 @@ impl LockedNode {
             },
             Self::Gitlab { .. }
             | Self::Git { .. }
+            | Self::File { .. }
             | Self::Fixed { .. }
             | Self::Indirect { .. }
             | Self::Path { .. } => None,
@@ -874,6 +895,7 @@ impl LockedNode {
             },
             Self::Gitlab { .. }
             | Self::Git { .. }
+            | Self::File { .. }
             | Self::Fixed { .. }
             | Self::Indirect { .. }
             | Self::Path { .. } => {},
@@ -886,6 +908,7 @@ impl LockedNode {
                 rev.as_deref()
             },
             Self::Tarball { .. }
+            | Self::File { .. }
             | Self::Fixed { .. }
             | Self::Indirect { .. }
             | Self::Path { .. } => None,
@@ -899,6 +922,7 @@ impl LockedNode {
             | Self::Gitlab { nar_hash, .. }
             | Self::Git { nar_hash, .. }
             | Self::Tarball { nar_hash, .. }
+            | Self::File { nar_hash, .. }
             | Self::Path { nar_hash, .. } => nar_hash.as_deref(),
             Self::Indirect { .. } => None,
         }
@@ -910,6 +934,7 @@ impl LockedNode {
             | Self::Gitlab { last_modified, .. }
             | Self::Git { last_modified, .. }
             | Self::Tarball { last_modified, .. }
+            | Self::File { last_modified, .. }
             | Self::Path { last_modified, .. } => *last_modified,
             Self::Fixed { .. } | Self::Indirect { .. } => None,
         }?;

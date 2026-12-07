@@ -62,6 +62,15 @@ fn import(starter: &str, inputs: BTreeMap<String, FlakeInput>) -> Result<(PinsDo
             continue;
         };
         let query = FlakeQuery::of(&url);
+        if input.pin_type() == PinType::Flake
+            && matches!(Source::parse_unchecked(&query.url), Ok(Source::File { .. }))
+        {
+            eprintln!(
+                "tack: input '{name}' is one file, which has no flake.nix, skipped: set `flake = \
+                 false` on it in flake.nix"
+            );
+            continue;
+        }
         let follows = input.follows();
         doc.add_input(&name, &query.url, &AddInputOpts {
             pin_type:   input.pin_type(),

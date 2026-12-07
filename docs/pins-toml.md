@@ -181,6 +181,7 @@ on a fetch pin, follows and omits only reach into its `.tack`, and only when tha
 | `git+https://`, `git+ssh://`, `git+http://`, `git+file://` | `git+https://codeberg.org/owner/repo` | any git remote |
 | `https://`, `http://` | `https://example.com/src.tar.gz` | a tarball |
 | `path:` | `path:./vendor/thing`, `path:/srv/thing` | a local tree (recommended you use `git+file` instead, where possible) |
+| `file://`, `file+https://` | `file:///dev/null`, `file+https://example.com/notes.txt` | one file, not unpacked, locked as nix locks a `file` input; it has no `flake.nix`, so pin it with `type = "fetch"` |
 
 **queries**
 

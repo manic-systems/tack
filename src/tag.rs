@@ -315,6 +315,9 @@ impl TagSource {
             Source::Path { .. } => {
                 user_bail!("input '{name}': tags_from needs a repo or an http(s) page, not a path")
             },
+            Source::File { .. } => {
+                user_bail!("input '{name}': tags_from needs a repo or an http(s) page, not a file")
+            },
             Source::Github { .. } | Source::Gitlab { .. } | Source::Git { .. } => {
                 followable(name, expanded).map(Self::Repo)
             },
@@ -471,7 +474,7 @@ pub fn followable(name: &str, expanded: &str) -> Result<Source> {
         | Source::Git {
             ref reff, ref rev, ..
         } => (reff, rev),
-        Source::Tarball { .. } | Source::Path { .. } => {
+        Source::Tarball { .. } | Source::File { .. } | Source::Path { .. } => {
             user_bail!("input '{name}': tag following needs a github, gitlab, or git url")
         },
     };

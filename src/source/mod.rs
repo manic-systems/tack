@@ -45,6 +45,11 @@ pub enum Source {
     Tarball {
         url: String,
     },
+    /// one file, not unpacked, as nix locks a `file://` url, or another
+    /// one written `file+https://`: it has no tree, so no flake.nix or .tack
+    File {
+        url: String,
+    },
     Path {
         path: String,
     },
@@ -124,6 +129,16 @@ impl Source {
                 path: spec.to_owned(),
             });
         }
+        if expanded.starts_with("file://") {
+            return Ok(Self::File {
+                url: expanded.to_owned(),
+            });
+        }
+        if let Some(url) = expanded.strip_prefix("file+") {
+            return Ok(Self::File {
+                url: url.to_owned(),
+            });
+        }
         if expanded.starts_with("https://") || expanded.starts_with("http://") {
             return Ok(Self::Tarball {
                 url: expanded.to_owned(),
@@ -158,7 +173,9 @@ impl Source {
                     rev:  rev.as_deref(),
                 })
             },
-            Self::Github { .. } | Self::Tarball { .. } | Self::Path { .. } => None,
+            Self::Github { .. } | Self::Tarball { .. } | Self::File { .. } | Self::Path { .. } => {
+                None
+            },
         }
     }
 }

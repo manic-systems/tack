@@ -639,7 +639,7 @@ fn locked_from_source(input: &pins::Input, source: Option<&Source>, node: &Locke
         return true;
     }
     match *declared {
-        Source::Tarball { .. } | Source::Path { .. } => return true,
+        Source::Tarball { .. } | Source::File { .. } | Source::Path { .. } => return true,
         Source::Github { .. } | Source::Gitlab { .. } | Source::Git { .. } => {},
     }
     let locks_as_git = input.submodules || matches!(*declared, Source::Git { .. });
@@ -647,6 +647,7 @@ fn locked_from_source(input: &pins::Input, source: Option<&Source>, node: &Locke
         LockedNode::Git { submodules, .. } => locks_as_git && submodules == input.submodules,
         LockedNode::Github { .. } | LockedNode::Gitlab { .. } => !locks_as_git,
         LockedNode::Tarball { .. }
+        | LockedNode::File { .. }
         | LockedNode::Fixed { .. }
         | LockedNode::Indirect { .. }
         | LockedNode::Path { .. } => false,
@@ -662,6 +663,7 @@ fn locked_url(node: Option<&LockedNode>) -> Option<&str> {
             | &LockedNode::Gitlab { .. }
             | &LockedNode::Git { .. }
             | &LockedNode::Tarball { .. }
+            | &LockedNode::File { .. }
             | &LockedNode::Indirect { .. }
             | &LockedNode::Path { .. },
         )
@@ -833,6 +835,7 @@ fn comparable_rev(node: &LockedNode) -> Option<&str> {
         | LockedNode::Gitlab { rev: None, .. }
         | LockedNode::Git { rev: None, .. }
         | LockedNode::Tarball { rev: None, .. }
+        | LockedNode::File { .. }
         | LockedNode::Fixed { .. }
         | LockedNode::Indirect { .. }
         | LockedNode::Path { .. } => None,

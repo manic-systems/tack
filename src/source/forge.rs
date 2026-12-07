@@ -131,6 +131,7 @@ impl Forge {
                 }
             },
             LockedNode::Tarball { .. }
+            | LockedNode::File { .. }
             | LockedNode::Fixed { .. }
             | LockedNode::Indirect { .. }
             | LockedNode::Path { .. } => return None,

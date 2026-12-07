@@ -62,9 +62,7 @@ pub fn add(project: &Project, args: &AddArgs) -> Result<()> {
     check_free(&doc, name)?;
     let (url, dir, submodules) = url_fields(args, pin_type, written)?;
     let expanded = doc.shorturls().expand(&url)?;
-    if let Ok(parsed) = Source::parse_unchecked(&expanded) {
-        parsed.full_rev(&expanded)?;
-    }
+    check_source(name, pin_type, &expanded)?;
     if pin_type == PinType::Fixed && (template.is_some() || tag::names_asset(&expanded)) {
         if template.is_none() {
             user_bail!("placeholders like {{tag}} in a fixed pin's url need --tag to fill them");
@@ -172,6 +170,17 @@ fn url_fields(
         .map(ToOwned::to_owned);
     let submodules = query.submodules_with(&args.name, args.submodules.then_some(true))?;
     Ok((query.url, dir, submodules))
+}
+
+/// what the url's source can't be, checked before anything is fetched
+fn check_source(name: &str, pin_type: PinType, expanded: &str) -> Result<()> {
+    if let Ok(parsed) = Source::parse_unchecked(expanded) {
+        parsed.full_rev(expanded)?;
+        if pin_type == PinType::Flake && matches!(parsed, Source::File { .. }) {
+            user_bail!("'{name}' is one file, which has no flake.nix: add it with --fetch");
+        }
+    }
+    Ok(())
 }
 
 fn check_free(doc: &pins::PinsDoc, name: &str) -> Result<()> {

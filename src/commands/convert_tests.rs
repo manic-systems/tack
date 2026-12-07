@@ -5,10 +5,6 @@ use std::{
     collections::BTreeMap,
     fs,
     path::PathBuf,
-    process::{
-        Command,
-        Stdio,
-    },
 };
 
 use serde_json::{
@@ -21,7 +17,13 @@ use super::{
     import,
     is_indirect,
 };
-use crate::pins::Input;
+use crate::{
+    commands::tests::nix_or_skip,
+    pins::{
+        Input,
+        PinType,
+    },
+};
 
 thread_local! {
     /// the flake registry `nix registry resolve` reads in a test, so it
@@ -135,16 +137,17 @@ fn a_registry_name_is_pinned_as_what_it_resolves_to() {
     assert!(pin("none").is_none());
 }
 
-/// whether nix runs here, as it doesn't in the nix build sandbox
-fn nix_or_skip() -> bool {
-    let found = Command::new("nix")
-        .arg("--version")
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .is_ok_and(|status| status.success());
-    if !found {
-        eprintln!("skipping: nix isn't on PATH, as in the nix build sandbox");
-    }
-    found
+/// a `file://` input, as tack's own flake has, is imported as a fetch pin;
+/// one left a flake, which nix can't evaluate either, is skipped
+#[test]
+fn a_file_input_is_imported_as_one_file() {
+    let pins = converted(&json!({
+        "empty": { "url": "file:///dev/null", "flake": false },
+        "asflake": { "url": "file:///dev/null" },
+    }))
+    .unwrap();
+    assert_eq!(pins.len(), 1);
+    assert_eq!(pins[0].name, "empty");
+    assert_eq!(pins[0].url, "file:///dev/null");
+    assert_eq!(pins[0].pin_type, PinType::Fetch);
 }
