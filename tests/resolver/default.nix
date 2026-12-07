@@ -180,4 +180,14 @@ assert
   !(builtins.tryEval (toString cyclic.p.immediate)).success
   && !(builtins.tryEval (toString cyclic.r.immediate)).success
   && toString cyclic.s.immediate == original;
+# a flake.lock follows of [ ] (`follows = ""`) is the flake owning the lock;
+# self-follows/flake.lock locks child by its nodes' store path
+assert
+  let
+    selfref = builtins.seq (builtins.path {
+      path = ./self-follows/nodes;
+      name = "source";
+    }) (resolver { resolverDir = ./self-lock; }).selfref;
+  in
+  toString selfref.child.up == toString ./self-follows && selfref.child.up.child ? up;
 true

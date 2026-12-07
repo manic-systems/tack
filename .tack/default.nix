@@ -1520,6 +1520,7 @@ let
           levelOverrides,
           selfFollowed,
           rootInputs,
+          lockOwner,
           deepFollows,
           omit,
         }:
@@ -1558,11 +1559,19 @@ let
                   locked = removeAttrs childNode.locked [ "dir" ];
                 };
               in
-              if isList ref && ref != [ ] then
+              # `follows = ""` locks as [ ], the flake owning the lock
+              if ref == [ ] then
+                lockOwner
+              else if isList ref then
                 followed
               else if childNode.flake or true then
                 evalTransitive {
-                  inherit upLock rootInputs omit;
+                  inherit
+                    upLock
+                    rootInputs
+                    lockOwner
+                    omit
+                    ;
                   nodeName = childName;
                   sourceInfo = childSrc;
                   dir = childNode.locked.dir or null;
@@ -1609,6 +1618,7 @@ let
           deepFollows,
           omit,
           rootInputs ? null,
+          lockOwner ? null,
         }:
         let
           raw = import (flakeDir + "/flake.nix");
@@ -1636,6 +1646,7 @@ let
             levelOverrides = flakeLevel;
             selfFollowed = levelFollows.selfFollowed or [ ];
             rootInputs = if rootInputs == null then callerNodes else rootInputs;
+            lockOwner = if lockOwner == null then node else lockOwner;
           };
           callerInputs = mapAttrs (_: node: node.value) callerNodes;
 
@@ -1654,40 +1665,42 @@ let
               outputs
               ;
           });
-        in
-        {
-          value = result;
-          inputs = callerNodes;
-          # flake inputs locked to the empty file, which only stand in for its
-          # same-named pins (see flakeInputs), so a bare walk takes the pin quietly
-          placeholders = filter (
-            n:
-            !(flakeLevel ? ${n})
-            && upLock != null
-            && (
-              let
-                ref = (upLock.nodes.${nodeName}.inputs or { }).${n} or null;
-                # a dead-end follows path throws when the input is used, not here
-                child = tryEval (resolveSpec {
-                  inherit upLock;
-                  spec = ref;
-                });
-              in
-              ref != null
-              && child.success
-              && (upLock.nodes.${child.value}.locked.narHash or null) == emptyFileHash
-            )
-          ) (attrNames (raw.inputs or { }));
-          # its tack pins, as its resolver resolves them with the overrides it's given
-          tackInputs = tackNodesOf {
-            dir = flakeDir;
-            inherit tackCall;
-            upstream = upstreamResolver {
+
+          node = {
+            value = result;
+            inputs = callerNodes;
+            # flake inputs locked to the empty file, which only stand in for its
+            # same-named pins (see flakeInputs), so a bare walk takes the pin quietly
+            placeholders = filter (
+              n:
+              !(flakeLevel ? ${n})
+              && upLock != null
+              && (
+                let
+                  ref = (upLock.nodes.${nodeName}.inputs or { }).${n} or null;
+                  # a dead-end follows path throws when the input is used, not here
+                  child = tryEval (resolveSpec {
+                    inherit upLock;
+                    spec = ref;
+                  });
+                in
+                ref != null
+                && child.success
+                && (upLock.nodes.${child.value}.locked.narHash or null) == emptyFileHash
+              )
+            ) (attrNames (raw.inputs or { }));
+            # its tack pins, as its resolver resolves them with the overrides it's given
+            tackInputs = tackNodesOf {
               dir = flakeDir;
-              inherit tackCall forward;
+              inherit tackCall;
+              upstream = upstreamResolver {
+                dir = flakeDir;
+                inherit tackCall forward;
+              };
             };
           };
-        };
+        in
+        node;
 
       evalTransitive =
         {
@@ -1698,6 +1711,7 @@ let
           follows,
           omit,
           rootInputs,
+          lockOwner,
         }:
         evalFlake {
           inherit
@@ -1706,6 +1720,7 @@ let
             sourceInfo
             omit
             rootInputs
+            lockOwner
             ;
           flakeDir = sourceInfo.outPath + (if dir == null then "" else "/" + dir);
           levelFollows = follows;
