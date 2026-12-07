@@ -26,7 +26,10 @@ use super::{
     capture_external,
     gc,
     now,
-    restore::restore,
+    restore::{
+        restore,
+        sweep_left_over,
+    },
     snapshot::{
         Snapshot,
         StoredEntry,
@@ -101,6 +104,7 @@ impl HistoryStore {
                 history_error:     None,
             };
         }
+        sweep_left_over(project);
         let pre = Snapshot::capture(project);
         let result = run();
         let post = Snapshot::capture(project);
@@ -147,6 +151,7 @@ impl HistoryStore {
 
     pub fn undo(&self, project: &Project) -> Result<Option<View>> {
         let _held = self.exclusive()?;
+        sweep_left_over(project);
         let mut history = self.load();
         let captured = capture_external(&mut history, &Snapshot::capture(project), now());
         if !captured && history.cursor == 0 {
@@ -162,6 +167,7 @@ impl HistoryStore {
 
     pub fn redo(&self, project: &Project) -> Result<Option<View>> {
         let _held = self.exclusive()?;
+        sweep_left_over(project);
         let mut history = self.load();
         if capture_external(&mut history, &Snapshot::capture(project), now()) {
             self.save(&history)?;

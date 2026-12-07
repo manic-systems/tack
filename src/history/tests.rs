@@ -9,6 +9,10 @@ use std::{
 use super::{
     HistoryStore,
     Snapshot,
+    restore::{
+        CRASH_AT,
+        steps_taken,
+    },
     snapshot::content_key,
     store::store_dir_in,
 };
@@ -109,4 +113,56 @@ fn every_spelling_of_a_project_shares_its_history() {
     fs::write(old.join("history.json"), "{}").unwrap();
     assert_eq!(store_dir_in(&root, &spelled), canonical);
     assert!(canonical.join("history.json").exists() && !old.exists());
+}
+
+/// an undo killed at any step of its restore leaves every state file in
+/// place and whole, old or new, never missing, and the next run sweeps the
+/// backups and temp files it left
+#[test]
+fn an_undo_killed_part_way_leaves_no_state_file_missing() {
+    let mut crashed = 0_usize;
+    for at in 0.. {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let project = Project::at(dir.to_path_buf());
+        let store = store(&dir.join("state"));
+        fs::write(project.resolver_path(), "resolver\n").unwrap();
+        write(&project, "v1\n");
+        run(&project, &store, "a", "v2\n");
+
+        CRASH_AT.set(Some(at));
+        let undone = store.undo(&project);
+        CRASH_AT.set(None);
+        if undone.is_ok() {
+            assert_eq!(read(&project), "v1\n");
+            assert!(at > 0 && at == steps_taken(), "{at}");
+            break;
+        }
+        crashed += 1;
+        for path in [
+            project.pins_path(),
+            project.lock_path(),
+            project.resolver_path(),
+        ] {
+            assert!(path.exists(), "step {at}: {} missing", path.display());
+        }
+        assert!(["v1\n", "v2\n"].contains(&read(&project).as_str()), "{at}");
+        assert_eq!(
+            fs::read_to_string(project.resolver_path()).unwrap(),
+            "resolver\n"
+        );
+
+        store.undo(&project).unwrap();
+        let mut left: Vec<_> = fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        left.sort();
+        assert_eq!(
+            left,
+            ["default.nix", "pins.lock.json", "pins.toml", "state"],
+            "{at}"
+        );
+    }
+    assert!(crashed >= 6, "{crashed}");
 }
