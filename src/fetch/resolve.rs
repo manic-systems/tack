@@ -75,7 +75,6 @@ use crate::{
     lock::{
         Archive,
         LockedNode,
-        PathFingerprint,
     },
     nar::{
         self,
@@ -199,12 +198,16 @@ impl FetchedPin {
         }
     }
 
-    pub fn offer_archive(mut self) -> Self {
+    /// `dir` is where the pin's tree is read from, as pins.toml has it
+    pub fn offer_archive(mut self, dir: Option<&str>) -> Self {
         let anonymous = matches!(self.node, LockedNode::Tarball { .. }) || self.node.is_public();
         let fit = self.download.take().filter(|download| {
             download.single_dir
                 && anonymous
-                && self.tree.as_ref().is_some_and(|tree| !has_tack(&tree.root))
+                && self
+                    .tree
+                    .as_ref()
+                    .is_some_and(|tree| !has_tack(&tree.root, dir))
         });
         self.node.set_archive(fit.map(|download| {
             Archive {
@@ -624,82 +627,30 @@ pub fn fetch_pin(source: &Source, submodules: bool, patched: bool) -> Result<Fet
             };
             Ok(downloaded.with_tree(dir, root))
         },
+        // a path is locked as where it is, with one stat to see it's there
+        // and never a walk of its tree, which on a big checkout cost a stat
+        // of every file and failed on any unreadable dir in it
         Source::Path { ref path } => {
             let target = Path::new(path);
-            let Some(fingerprint) = target
-                .is_absolute()
-                .then(|| path_fingerprint(target))
-                .transpose()
-                .with_context(|| format!("stat path pin {path}"))?
-            else {
-                return Ok(FetchedPin::path(
-                    LockedNode::new_path(path.clone(), None),
-                    path.clone(),
-                ));
+            let node = if target.is_absolute() {
+                let meta = fs::metadata(target).with_context(|| format!("stat path pin {path}"))?;
+                LockedNode::new_path_modified(path.clone(), meta.mtime())
+            } else {
+                LockedNode::new_path(path.clone(), None)
             };
-            let identity = path_fingerprint_identity(path, fingerprint);
-            Ok(FetchedPin::path(
-                LockedNode::new_path_with_fingerprint(path.clone(), fingerprint),
-                identity,
-            ))
+            Ok(FetchedPin::path(node, path.clone()))
         },
     }
 }
 
-fn has_tack(root: &Path) -> bool {
-    let mut pending = vec![root.to_path_buf()];
-    while let Some(dir) = pending.pop() {
-        if dir.join(".tack/pins.toml").exists() {
-            return true;
-        }
-        let Ok(entries) = fs::read_dir(&dir) else {
-            return true;
-        };
-        pending.extend(
-            entries
-                .flatten()
-                .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
-                .map(|entry| entry.path()),
-        );
-    }
-    false
-}
-
-fn path_fingerprint(root: &Path) -> Result<PathFingerprint> {
-    let mut fingerprint = PathFingerprint {
-        last_modified: 0,
-        mtime_nanos:   0,
-        tree_size:     0,
-        tree_entries:  0,
-    };
-    let mut pending = vec![root.to_path_buf()];
-
-    while let Some(path) = pending.pop() {
-        let meta = fs::symlink_metadata(&path)
-            .with_context(|| format!("stat path pin entry {}", path.display()))?;
-        fingerprint.tree_entries += 1;
-        fingerprint.tree_size = fingerprint.tree_size.saturating_add(meta.len());
-        let mtime_nanos = meta.mtime().saturating_mul(1_000_000_000) + meta.mtime_nsec();
-        fingerprint.mtime_nanos = fingerprint.mtime_nanos.max(mtime_nanos);
-        fingerprint.last_modified = fingerprint.last_modified.max(meta.mtime());
-
-        if meta.is_dir() {
-            for entry in fs::read_dir(&path)
-                .with_context(|| format!("read path pin dir {}", path.display()))?
-            {
-                pending.push(entry?.path());
-            }
-        }
-    }
-
-    Ok(fingerprint)
-}
-
-fn path_fingerprint_identity(path: &str, fingerprint: PathFingerprint) -> String {
-    format!(
-        "path:{path}:{}:{}:{}",
-        fingerprint.mtime_nanos, fingerprint.tree_size, fingerprint.tree_entries
-    )
+/// whether a pin's tree has a tack project where the resolver looks for
+/// one: at its root, or under its `dir`; never a search of the tree
+fn has_tack(root: &Path, dir: Option<&str>) -> bool {
+    let at_root = root.join(".tack/pins.toml").exists();
+    let in_dir = dir
+        .filter(|sub| !sub.is_empty())
+        .is_some_and(|sub| root.join(sub).join(".tack/pins.toml").exists());
+    at_root || in_dir
 }
 
 /// forge archives cannot represent submodules

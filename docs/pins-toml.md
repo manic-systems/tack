@@ -200,7 +200,7 @@ lockable tarballs (channels) like `https://channels.nixos.org/nixos-unstable/nix
 
 a nonexistent path is only a warning, not an error.
 
-absolute paths are tracked with a cheap metadata fingerprint rather than hashed on every update.
+a path is locked as where it is, and read live: tack never walks or hashes its tree, so a huge one costs what a tiny one does. `tack update` reports a path pin as unchanged unless its path changes; a change inside the tree shows up at the next build, which reads it, and a patched path pin is patched again on every update.
 
 it's recommended in most cases to use absolute `git+file://` over `path:`, as it benefits from proper locking behaviours and more efficient (less frequent) copies. keep in mind it only sees committed changes.
 

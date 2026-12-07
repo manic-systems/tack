@@ -108,6 +108,7 @@ pub fn fetch_input(
     submodules: bool,
     patched: bool,
     expanded: &str,
+    dir: Option<&str>,
 ) -> Result<FetchedPin> {
     match pin_type {
         PinType::Fixed => fetch::fetch_fixed_pin(name, expanded, unpack),
@@ -118,7 +119,7 @@ pub fn fetch_input(
             }
             fetched.add_to_store(name);
             Ok(if pin_type == PinType::Fetch {
-                fetched.offer_archive()
+                fetched.offer_archive(dir)
             } else {
                 fetched
             })
@@ -344,6 +345,7 @@ fn classify(
         input.submodules,
         !input.patches.is_empty(),
         expanded,
+        input.dir.as_deref(),
     ) {
         Ok(fetched) => fetched,
         Err(err) => return PinResolution::failed(&err, warning),
@@ -677,10 +679,12 @@ fn settle_patches(
     if matches!(resolution.outcome, UpdateOutcome::Failed(_)) {
         return;
     }
-    let moved = resolution.node.is_some();
     let Some(node) = resolution.node.as_ref().or_else(|| lock.get(&input.name)) else {
         return;
     };
+    // a path pin's lock says only where it is, so whether its tree changed
+    // is only known by patching it again, which reads it all anyway
+    let moved = resolution.node.is_some() || matches!(*node, LockedNode::Path { .. });
     let pin = PatchedPin::new(project, &input.name, node).with_upstream(upstream);
     let mode = if refresh { Mode::Refresh } else { Mode::Update };
     let locked = lock.patched(&input.name);

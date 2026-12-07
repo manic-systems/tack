@@ -1,10 +1,14 @@
 // SPDX-License-Identifier: EUPL-1.2
 
-use std::sync::{
-    Arc,
-    atomic::{
-        AtomicBool,
-        Ordering,
+use std::{
+    fs,
+    os::unix::fs::PermissionsExt as _,
+    sync::{
+        Arc,
+        atomic::{
+            AtomicBool,
+            Ordering,
+        },
     },
 };
 
@@ -15,6 +19,7 @@ use super::{
     fetch_pin,
     git,
     git_pin_from_checkout,
+    has_tack,
     locked_file,
 };
 use crate::{
@@ -30,23 +35,47 @@ fn node(value: serde_json::Value) -> LockedNode {
     LockedNode::from_value(value).unwrap()
 }
 
+/// a path pin is locked as where it is, with one stat and no walk of its
+/// tree: an unreadable dir deep inside doesn't fail it, and nothing in the
+/// tree changes its identity
 #[test]
-fn path_pin_locks_absolute_targets_with_a_metadata_fingerprint() {
-    use std::fs;
-
+fn path_pin_locks_where_it_is_without_walking_its_tree() {
     let tmp = tempfile::tempdir().unwrap();
-    fs::write(tmp.path().join("f"), "hello").unwrap();
+    let deep = tmp.path().join("a/b/c");
+    fs::create_dir_all(deep.join("locked")).unwrap();
+    fs::write(deep.join("f"), "hello").unwrap();
+    fs::set_permissions(deep.join("locked"), fs::Permissions::from_mode(0o000)).unwrap();
+    let path = tmp.path().to_string_lossy().into_owned();
 
-    let absolute = Source::Path {
-        path: tmp.path().to_string_lossy().into_owned(),
-    };
-    let absolute_fetched = fetch_pin(&absolute, false, false).unwrap();
-    let (absolute_locked, absolute_identity) = absolute_fetched.into_parts();
+    let absolute = Source::Path { path: path.clone() };
+    let absolute_fetched = fetch_pin(&absolute, false, false);
+    fs::set_permissions(deep.join("locked"), fs::Permissions::from_mode(0o755)).unwrap();
+    let (absolute_locked, absolute_identity) = absolute_fetched.unwrap().into_parts();
     assert_eq!(absolute_locked.hash(), None);
-    assert!(
-        absolute_identity
-            .as_str()
-            .starts_with(&format!("path:{}:", tmp.path().display()))
+    assert_eq!(absolute_identity, FetchIdentity::Path(path.clone()));
+    let written = serde_json::to_value(&absolute_locked).unwrap();
+    assert_eq!(written["type"], "path");
+    assert_eq!(written["path"], path.as_str());
+    assert!(written.get("treeEntries").is_none(), "{written}");
+    assert_eq!(
+        absolute_locked.resolved_identity().unwrap().into_string(),
+        path
+    );
+
+    // a lock an older tack wrote with a walk's stamp still reads, as the
+    // same path, and loses the stamp when it's saved
+    let older = node(json!({
+        "type": "path",
+        "path": path,
+        "lastModified": 1_700_i64,
+        "mtimeNanos": 1_700_000_000_000_i64,
+        "treeSize": 5_u64,
+        "treeEntries": 4_u64,
+    }));
+    assert_eq!(older.resolved_identity().unwrap().into_string(), path);
+    assert_eq!(
+        serde_json::to_value(&older).unwrap(),
+        json!({ "type": "path", "path": path, "lastModified": 1_700_i64 })
     );
 
     let relative = Source::Path {
@@ -179,4 +208,20 @@ fn a_pin_with_submodules_reads_no_raw_file() {
     let found = locked_file(&pin, "flake.lock");
     assert!(found.is_err(), "{found:?}");
     assert!(!raw_asked.load(Ordering::SeqCst));
+}
+
+/// an archive is refused a tree with a tack project only where the resolver
+/// looks for one, at its root or under its dir, not anywhere in it
+#[test]
+fn has_tack_looks_at_the_root_and_the_dir_only() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    fs::create_dir_all(root.join("tests/fixture/.tack")).unwrap();
+    fs::write(root.join("tests/fixture/.tack/pins.toml"), "").unwrap();
+    assert!(!has_tack(root, None));
+    assert!(!has_tack(root, Some("sub")));
+    assert!(has_tack(root, Some("tests/fixture")));
+    fs::create_dir_all(root.join(".tack")).unwrap();
+    fs::write(root.join(".tack/pins.toml"), "").unwrap();
+    assert!(has_tack(root, None));
 }
