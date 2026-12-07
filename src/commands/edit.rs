@@ -47,20 +47,21 @@ pub fn add(project: &Project, args: &AddArgs) -> Result<()> {
         url: ref given_url,
         pin_type: asked_type,
         unpack,
-        ref dir,
-        submodules,
         ref follows,
         ref template,
         ref tags_from,
+        // dir and submodules come with the url's own, from url_fields
+        ..
     } = *args;
-    let Some(url) = given_url.as_deref() else {
+    let Some(written) = given_url.as_deref() else {
         return add_top_follow(project, args);
     };
     pins::check_name(name)?;
     let mut doc = project.load_pins()?;
     let pin_type = asked_type.map_or_else(|| doc.default_type(), Ok)?;
     check_free(&doc, name)?;
-    let expanded = doc.shorturls().expand(url)?;
+    let (url, dir, submodules) = url_fields(args, pin_type, written)?;
+    let expanded = doc.shorturls().expand(&url)?;
     if let Ok(parsed) = Source::parse_unchecked(&expanded) {
         parsed.full_rev(&expanded)?;
     }
@@ -78,7 +79,7 @@ pub fn add(project: &Project, args: &AddArgs) -> Result<()> {
         }
         resolver::ensure(project, &[(name, resolver::TAG), (name, resolver::VERSION)])?;
     }
-    doc.add_input(name, url, &pins::AddInputOpts {
+    doc.add_input(name, &url, &pins::AddInputOpts {
         pin_type,
         unpack,
         dir: dir.as_deref(),
@@ -152,6 +153,25 @@ fn print_fetch_warnings() {
     for warning in fetch::drain_fetch_warnings() {
         eprintln!("tack: {warning}");
     }
+}
+
+/// the url a pin keeps, and its `dir` and `submodules`: in a flake url they
+/// are the pin's own fields, as Nix reads them out of its query, while a
+/// fixed pin's url is a plain download, so it keeps its query
+fn url_fields(
+    args: &AddArgs,
+    pin_type: PinType,
+    written: &str,
+) -> Result<(String, Option<String>, bool)> {
+    if pin_type == PinType::Fixed {
+        return Ok((written.to_owned(), args.dir.clone(), args.submodules));
+    }
+    let query = source::FlakeQuery::of(written);
+    let dir = query
+        .dir_with(&args.name, args.dir.as_deref())?
+        .map(ToOwned::to_owned);
+    let submodules = query.submodules_with(&args.name, args.submodules.then_some(true))?;
+    Ok((query.url, dir, submodules))
 }
 
 fn check_free(doc: &pins::PinsDoc, name: &str) -> Result<()> {

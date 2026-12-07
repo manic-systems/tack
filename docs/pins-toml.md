@@ -218,6 +218,8 @@ per-pin type definitions override the global `type`.
 
 a subdirectory of the source to use as the root. for a flake pin, this should be wherever `flake.nix` is.
 
+`tack add` and `tack init --convert` take a `?dir=` in a flake or fetch pin's url into this field, as nix reads it, and `?submodules=1` into `submodules`. a field and a url that disagree are refused.
+
 ### submodules
 
 `true` fetches git submodules. github and gitlab pins with `submodules = true` are fetched over git instead of tarballed.

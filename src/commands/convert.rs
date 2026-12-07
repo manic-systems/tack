@@ -13,18 +13,24 @@ use misstep::{
 };
 use serde::Deserialize;
 
-use crate::pins::{
-    self,
-    AddInputOpts,
-    PinType,
-    PinsDoc,
+use crate::{
+    pins::{
+        self,
+        AddInputOpts,
+        PinType,
+        PinsDoc,
+    },
+    source::FlakeQuery,
 };
 
 /// `starter` with the inputs of the flake at `flake_path` imported, and how
 /// many it imported; it writes nothing, so a convert that fails part way
 /// leaves no file behind
 pub(super) fn convert(starter: &str, flake_path: &Path) -> Result<(PinsDoc, usize)> {
-    let inputs = eval_inputs(flake_path)?;
+    import(starter, eval_inputs(flake_path)?)
+}
+
+fn import(starter: &str, inputs: BTreeMap<String, FlakeInput>) -> Result<(PinsDoc, usize)> {
     let mut doc = PinsDoc::parse(starter)?;
     let mut added = 0;
     let mut pending = Vec::new();
@@ -48,12 +54,13 @@ pub(super) fn convert(starter: &str, flake_path: &Path) -> Result<(PinsDoc, usiz
             }
             continue;
         };
+        let query = FlakeQuery::of(url);
         let follows = input.follows();
-        doc.add_input(&name, url, &AddInputOpts {
+        doc.add_input(&name, &query.url, &AddInputOpts {
             pin_type:   input.pin_type(),
             unpack:     None,
-            dir:        input.dir.as_deref(),
-            submodules: input.submodules.unwrap_or(false),
+            dir:        query.dir_with(&name, input.dir.as_deref())?,
+            submodules: query.submodules_with(&name, input.submodules)?,
             follows:    &follows,
             tag:        None,
             tags_from:  None,
@@ -146,3 +153,7 @@ impl FlakeInput {
             .collect::<Vec<_>>()
     }
 }
+
+#[cfg(test)]
+#[path = "convert_tests.rs"]
+mod tests;

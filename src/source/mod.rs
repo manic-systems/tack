@@ -281,6 +281,80 @@ fn strip_fragment(value: &str) -> &str {
         .map_or(value, |(without_fragment, _fragment)| without_fragment)
 }
 
+/// a flake url's `dir` and `submodules`, which Nix reads out of the query
+/// of a url of any scheme, and the url without them, as tack keeps both in
+/// fields of their own
+pub struct FlakeQuery {
+    pub url:        String,
+    pub dir:        Option<String>,
+    pub submodules: Option<bool>,
+}
+
+impl FlakeQuery {
+    pub fn of(url: &str) -> Self {
+        let (body, fragment) = url
+            .split_once('#')
+            .map_or((url, None), |(body, fragment)| (body, Some(fragment)));
+        let (base, query) = body.split_once('?').unwrap_or((body, ""));
+        let mut dir = None;
+        let mut submodules = None;
+        let mut kept = Vec::new();
+        for param in query.split('&').filter(|param| !param.is_empty()) {
+            match param.split_once('=') {
+                Some(("dir", value)) => {
+                    dir = Some(
+                        percent_encoding::percent_decode_str(value)
+                            .decode_utf8_lossy()
+                            .into_owned(),
+                    );
+                },
+                // as Nix reads a boolean parameter
+                Some(("submodules", value)) => submodules = Some(value == "1"),
+                _ => kept.push(param),
+            }
+        }
+        let mut out = base.to_owned();
+        if !kept.is_empty() {
+            out.push('?');
+            out.push_str(&kept.join("&"));
+        }
+        if let Some(after) = fragment {
+            out.push('#');
+            out.push_str(after);
+        }
+        Self {
+            url: out,
+            dir: dir.filter(|found: &String| !found.is_empty()),
+            submodules,
+        }
+    }
+
+    /// the pin's `dir`, from its own field or the url, refused where they
+    /// disagree
+    pub fn dir_with<'a>(&'a self, name: &str, field: Option<&'a str>) -> Result<Option<&'a str>> {
+        match (field, self.dir.as_deref()) {
+            (Some(given), Some(in_url)) if given != in_url => {
+                user_bail!("'{name}' has dir '{given}', and its url dir '{in_url}': keep one")
+            },
+            (given, in_url) => Ok(given.or(in_url)),
+        }
+    }
+
+    /// the pin's `submodules`, from its own field or the url, refused where
+    /// they disagree
+    pub fn submodules_with(&self, name: &str, field: Option<bool>) -> Result<bool> {
+        match (field, self.submodules) {
+            (Some(given), Some(in_url)) if given != in_url => {
+                user_bail!(
+                    "'{name}' has submodules = {given}, and its url submodules = {in_url}: keep \
+                     one"
+                )
+            },
+            (given, in_url) => Ok(given.or(in_url).unwrap_or(false)),
+        }
+    }
+}
+
 #[derive(Default)]
 struct QueryFields<'a> {
     pub host: Option<&'a str>,
