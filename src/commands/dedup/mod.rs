@@ -170,6 +170,7 @@ fn top_entries(
                 side: Side::Flake,
                 identity,
                 lm,
+                dir: input.dir.clone(),
             });
         }
     }
@@ -312,6 +313,7 @@ fn queue_followed(
             side:     followed.side,
             identity: follow_target.lock_identity.clone(),
             lm:       follow_target.lm,
+            dir:      follow_target.dir.clone(),
         });
     }
     let Some(ref source) = follow_target.source else {

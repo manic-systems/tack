@@ -803,6 +803,7 @@ impl ScanDocuments {
                     side:     Side::Flake,
                     identity: locked.source_identity().map(Identity::from_lock),
                     lm:       locked.last_modified(),
+                    dir:      locked.dir().map(str::to_owned),
                 },
             });
         }
@@ -1047,6 +1048,7 @@ impl ScanDocuments {
                         .and_then(LockedNode::source_identity)
                         .map(Identity::from_lock),
                     lm:       node.and_then(LockedNode::last_modified),
+                    dir:      input.dir.clone(),
                 },
             });
         }
