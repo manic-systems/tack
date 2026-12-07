@@ -277,4 +277,19 @@ assert
     fetch_mode = "build";
   }).up.policy.fetchMode == "build";
 assert builtins.typeOf (resolver { resolverDir = ./fetch-mode; }).up == "path";
+# a registry input, which only outputs names, is passed as nix passes it,
+# and `inputs.self` is no input
+assert
+  let
+    nodes = toString (
+      builtins.path {
+        path = ./lock-follows/nodes;
+        name = "source";
+      }
+    );
+    flakes = resolver { resolverDir = ./implicit-lock; };
+  in
+  toString flakes.implicit.x == nodes
+  && builtins.attrNames flakes.implicit.inputs == [ "x" ]
+  && builtins.attrNames flakes.selfinput.inputs == [ "x" ];
 true

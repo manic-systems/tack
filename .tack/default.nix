@@ -1724,6 +1724,15 @@ let
         }:
         let
           raw = import (flakeDir + "/flake.nix");
+          # `self` is no input: nix reads its `submodules` and `lfs` as how to
+          # fetch the flake itself. an outputs argument that inputs leaves
+          # out comes from the registry, and nix locks it all the same
+          ownInputs = removeAttrs (raw.inputs or { }) [ "self" ];
+          lockedInputs = if upLock != null then upLock.nodes.${nodeName}.inputs or { } else { };
+          implicitInputs = removeAttrs (intersectAttrs (builtins.functionArgs raw.outputs) lockedInputs) (
+            [ "self" ] ++ attrNames ownInputs
+          );
+          declaredInputs = ownInputs // mapAttrs (_: _: { }) implicitInputs;
 
           # project follows onto each side, keep only names that side has
           # bare follow reaches both; `flake:`/`tack:` reaches just one
@@ -1731,7 +1740,7 @@ let
             dir = flakeDir;
             inherit omit levelFollows deepFollows;
           };
-          flakeLevel = intersectAttrs (raw.inputs or { }) (followNodesForSide {
+          flakeLevel = intersectAttrs declaredInputs (followNodesForSide {
             side = "flake";
             policy = levelFollows;
           });
@@ -1744,7 +1753,7 @@ let
               deepFollows
               omit
               ;
-            rawInputs = raw.inputs or { };
+            rawInputs = declaredInputs;
             levelOverrides = flakeLevel;
             selfFollowed = (levelFollows.selfFollowed or { }).flake or [ ];
             rootInputs = if rootInputs == null then callerNodes else rootInputs;
@@ -1791,7 +1800,7 @@ let
                 && child.success
                 && (upLock.nodes.${child.value}.locked.narHash or null) == emptyFileHash
               )
-            ) (attrNames (raw.inputs or { }));
+            ) (attrNames declaredInputs);
             # its tack pins, as its resolver resolves them with the overrides it's given
             tackInputs = tackNodesOf {
               dir = flakeDir;
