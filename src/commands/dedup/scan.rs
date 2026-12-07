@@ -660,7 +660,7 @@ impl ScanDocuments {
     /// the files of the flake in `dir` of the tree at `root`, none from
     /// outside the tree
     fn from_tree(root: &Path, dir: Option<&str>) -> Self {
-        let read = |file| local::read_in_tree(root, &in_dir(dir, file)).ok().flatten();
+        let read = |file| fetch::read_in_tree(root, &in_dir(dir, file)).ok().flatten();
         Self {
             flake_lock: read(ScanFile::FlakeLock),
             tack_pins:  read(ScanFile::TackPins),

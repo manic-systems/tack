@@ -4,6 +4,7 @@ use std::{
         BTreeSet,
     },
     fs,
+    path::Path,
     process::{
         Command,
         Stdio,
@@ -127,4 +128,32 @@ pub(super) fn nix_or_skip() -> bool {
         eprintln!("skipping: nix isn't on PATH, as in the nix build sandbox");
     }
     found
+}
+
+/// whether git runs here, for a test that makes its fixtures with it
+pub(super) fn git_or_skip() -> bool {
+    let found = Command::new("git")
+        .arg("--version")
+        .output()
+        .is_ok_and(|out| out.status.success());
+    if !found {
+        eprintln!("skipping: git isn't on PATH");
+    }
+    found
+}
+
+/// git in `dir`, kept from the user's and the system's git config
+pub(super) fn git(dir: &Path, args: &[&str]) {
+    let status = Command::new("git")
+        .current_dir(dir)
+        .args(args)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_AUTHOR_NAME", "t")
+        .env("GIT_AUTHOR_EMAIL", "t@t")
+        .env("GIT_COMMITTER_NAME", "t")
+        .env("GIT_COMMITTER_EMAIL", "t@t")
+        .status()
+        .unwrap();
+    assert!(status.success(), "git {args:?}");
 }

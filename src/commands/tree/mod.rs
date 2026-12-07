@@ -101,7 +101,10 @@ fn pin_tree(
         name:   input.name.clone(),
         group:  input.group.clone(),
         lock:   match (locked, lock.unknown_type(&input.name)) {
-            (Some(found), _) => PinLock::Locked(LockedSource::from(found)),
+            (Some(found), _) => {
+                let dir = found.dir().or(input.dir.as_deref());
+                PinLock::Locked(LockedSource::in_dir(found, dir))
+            },
             (None, Some(kind)) => PinLock::Unknown(kind.to_owned()),
             (None, None) => PinLock::Missing,
         },
@@ -127,7 +130,7 @@ fn pin_tree(
     }
     let parsed = match located.source {
         PinSource::Local(root) => {
-            local::read_in_tree(&root, &path)
+            fetch::read_in_tree(&root, &path)
                 .with_context(|| format!("read {path} in {}", root.display()))
                 .erase()
         },

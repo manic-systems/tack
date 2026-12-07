@@ -2,7 +2,10 @@
 
 use std::{
     fs,
-    os::unix::fs::PermissionsExt as _,
+    os::unix::fs::{
+        PermissionsExt as _,
+        symlink,
+    },
     sync::{
         Arc,
         atomic::{
@@ -21,6 +24,7 @@ use super::{
     git_pin_from_checkout,
     has_tack,
     locked_file,
+    read_in_tree,
 };
 use crate::{
     fetch::{
@@ -224,4 +228,30 @@ fn has_tack_looks_at_the_root_and_the_dir_only() {
     fs::create_dir_all(root.join(".tack")).unwrap();
     fs::write(root.join(".tack/pins.toml"), "").unwrap();
     assert!(has_tack(root, None));
+}
+
+/// a tree on disk is read only inside it: a path or a symlink that leads
+/// out is an error, as it would read a file of the user's, and a file or
+/// tree that isn't there is none
+#[test]
+fn reads_stay_inside_their_tree() {
+    let tmp = tempfile::tempdir().unwrap();
+    let tree = tmp.path().join("tree");
+    fs::create_dir_all(tree.join("sub")).unwrap();
+    fs::write(tree.join("sub/flake.lock"), "inside").unwrap();
+    fs::write(tmp.path().join("flake.lock"), "outside").unwrap();
+    symlink("../../flake.lock", tree.join("sub/out.lock")).unwrap();
+
+    assert_eq!(
+        read_in_tree(&tree, "sub/flake.lock").unwrap().as_deref(),
+        Some("inside")
+    );
+    let out = read_in_tree(&tree, "../flake.lock").unwrap_err();
+    assert!(out.to_string().contains("links outside its tree"), "{out}");
+    read_in_tree(&tree, "sub/out.lock").unwrap_err();
+    assert_eq!(read_in_tree(&tree, "flake.lock").unwrap(), None);
+    assert_eq!(
+        read_in_tree(&tmp.path().join("gone"), "flake.lock").unwrap(),
+        None
+    );
 }

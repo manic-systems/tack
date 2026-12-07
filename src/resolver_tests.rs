@@ -1,6 +1,7 @@
 use std::fs;
 
 use super::{
+    FILE_TYPE,
     MARKER,
     PATCHED,
     PATCHED_DIFF,
@@ -22,9 +23,17 @@ use crate::{
 fn bundled_resolver_declares_every_lock_feature() {
     let features = declared(RESOLVER_NIX);
     assert!(
-        [PATCHED, PATCHED_DIFF, TAG, VERSION, SIGNED, TACK_FOLLOWS]
-            .iter()
-            .all(|feature| features.contains(feature))
+        [
+            PATCHED,
+            PATCHED_DIFF,
+            TAG,
+            VERSION,
+            SIGNED,
+            TACK_FOLLOWS,
+            FILE_TYPE
+        ]
+        .iter()
+        .all(|feature| features.contains(feature))
     );
 }
 
@@ -91,5 +100,39 @@ fn follows_path_leaves_an_owned_resolver_alone() {
     let owned = without_tack_follows(RESOLVER_NIX).replacen(MARKER, "# my resolver.", 1);
     let (_tmp, project) = project_with(WALKS_UPSTREAM, &owned);
     ensure_lock(&project, &LockFile::new()).unwrap();
+    assert_eq!(fs::read_to_string(project.resolver_path()).unwrap(), owned);
+}
+
+/// a lock with a root pin of nix's `file` type, which a resolver before
+/// `fileType` refuses as an unknown lock type
+fn file_lock() -> LockFile {
+    LockFile::parse(
+        r#"{"empty": {"type": "file", "url": "file:///dev/null", "narHash": "sha256-d6xi4mKdjkX2JFicDIv5niSzpyI0m/Hnm8GGAIU04kY="}}"#,
+    )
+    .unwrap()
+}
+
+const FILE_PIN: &str = "[inputs.empty]\ntype = \"fetch\"\nurl = \"file:///dev/null\"\n";
+
+#[test]
+fn a_file_pin_refreshes_a_managed_resolver() {
+    let old = RESOLVER_NIX.replacen(&format!(" {FILE_TYPE}"), "", 1);
+    assert!(!declared(&old).contains(&FILE_TYPE));
+    let (_tmp, project) = project_with(FILE_PIN, &old);
+    ensure_lock(&project, &file_lock()).unwrap();
+    assert_eq!(
+        fs::read_to_string(project.resolver_path()).unwrap(),
+        RESOLVER_NIX
+    );
+}
+
+#[test]
+fn a_file_pin_needs_an_owned_resolver_to_read_it() {
+    let owned = RESOLVER_NIX
+        .replacen(&format!(" {FILE_TYPE}"), "", 1)
+        .replacen(MARKER, "# my resolver.", 1);
+    let (_tmp, project) = project_with(FILE_PIN, &owned);
+    let err = ensure_lock(&project, &file_lock()).unwrap_err();
+    assert!(err.to_string().contains("'empty' uses fileType"), "{err}");
     assert_eq!(fs::read_to_string(project.resolver_path()).unwrap(), owned);
 }

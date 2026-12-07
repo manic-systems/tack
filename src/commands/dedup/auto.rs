@@ -418,7 +418,7 @@ fn scan_input(
     // needs no warning here
     let read = match local::locate(input, node, lock, tack_dir).source {
         PinSource::Local(root) => {
-            local::read_in_tree(&root, &file)
+            fetch::read_in_tree(&root, &file)
                 .with_context(|| format!("read {file} in {}", root.display()))
                 .erase()
         },

@@ -42,6 +42,9 @@ pub const TOP_FOLLOWS: &str = "topFollows";
 pub const PUBLIC: &str = "public";
 pub const FLAKE_INPUTS: &str = "flakeInputs";
 pub const TACK_FOLLOWS: &str = "tackFollows";
+/// a root pin locked as nix's `file` type, which an older resolver refuses
+/// as an unknown lock type
+pub const FILE_TYPE: &str = "fileType";
 
 /// lock features an older resolver can safely ignore
 const OPTIONAL: [&str; 4] = [PATCHED_DIFF, ARCHIVE, PUBLIC, TACK_FOLLOWS];
@@ -122,6 +125,10 @@ pub fn ensure_lock(project: &Project, lock: &LockFile) -> Result<()> {
                     ARCHIVE,
                 ),
                 (lock.get(name).is_some_and(LockedNode::is_public), PUBLIC),
+                (
+                    matches!(lock.get(name), Some(&LockedNode::File { .. })),
+                    FILE_TYPE,
+                ),
             ]
             .into_iter()
             .filter(|&(used, _)| used)
