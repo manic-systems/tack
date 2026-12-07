@@ -51,7 +51,7 @@ use crate::{
 const TREE_IN_FLIGHT: usize = 16;
 /// real locks nest a handful of levels, so this only stops hostile chains
 /// before the recursive walk and view exhaust a worker's stack
-const MAX_DEPTH: usize = 64;
+pub(super) const MAX_DEPTH: usize = 64;
 
 pub fn tree(project: &Project, selection: Selection<'_>) -> Result<TreeReport> {
     let doc = project.load_pins()?;

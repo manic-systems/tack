@@ -7,6 +7,7 @@ use std::{
 };
 
 use super::{
+    super::super::tree,
     FollowPolicy,
     InputDecision,
     OmitPolicy,
@@ -417,4 +418,28 @@ fn trees_on_disk_are_scanned_in_place() {
         result.transitive[0].source,
         SourceRef::Dir(ref root) if *root == nested
     ));
+}
+
+/// dedup walks a flake.lock as deep as tree shows it
+#[test]
+fn deep_chains_stop_where_tree_stops() {
+    let length = tree::MAX_DEPTH * 2;
+    let mut nodes = vec![r#""root":{"inputs":{"next":"n0"}}"#.to_owned()];
+    for link in 0..length {
+        let inputs = if link + 1 < length {
+            format!(r#","inputs":{{"next":"n{}"}}"#, link + 1)
+        } else {
+            String::new()
+        };
+        nodes.push(format!(
+            r#""n{link}":{{"locked":{{"type":"github","owner":"o","repo":"r{link}","rev":"{link}"}}{inputs}}}"#
+        ));
+    }
+    let raw = format!(r#"{{"root":"root","nodes":{{{}}}}}"#, nodes.join(","));
+    let (omit, follow) = policies("[inputs.top]\nurl = \"github:o/top\"\n", &[], &[]);
+
+    let result = scan_flake(&raw, &omit, &follow);
+
+    assert_eq!(result.findings.len(), tree::MAX_DEPTH);
+    assert_eq!(result.diagnostics.len(), 1);
 }

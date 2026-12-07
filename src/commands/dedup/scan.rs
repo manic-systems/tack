@@ -17,6 +17,7 @@ use super::{
     super::{
         local,
         tolerate,
+        tree,
     },
     TargetPin,
     model::{
@@ -52,7 +53,8 @@ use crate::{
     },
 };
 
-const MAX_WALK_DEPTH: usize = 128;
+/// tree's cap, so the two stop at the same depth
+const MAX_WALK_DEPTH: usize = tree::MAX_DEPTH;
 
 pub(super) struct Finding {
     pub identity: SourceId,
@@ -88,8 +90,8 @@ pub(super) struct ScanTarget {
     pub submodules: bool,
     /// the directory of `source` the pin's flake and `.tack` sit in
     pub dir:        Option<String>,
-    /// how the pin is consumed: a fetch drill-in always receives policy, a
-    /// flake pin only under the publishing contract (recomposable upstream)
+    /// how the pin is consumed: policy crosses into a fetch or flake pin
+    /// only when its upstream is recomposable, as the resolver gates it
     pub pin_type:   PinType,
     pub omit:       OmitPolicy,
     pub follow:     FollowPolicy,
