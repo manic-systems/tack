@@ -56,7 +56,10 @@ use super::{
         record_token_hint,
         token_for_host,
     },
-    error::report_line,
+    error::{
+        one_line,
+        report_line,
+    },
     forge,
     git,
     github,
@@ -1131,16 +1134,32 @@ fn sparse_file(node: &LockedNode, path: &str, anonymous_miss: bool) -> Result<Op
 }
 
 fn locked_tree_file(node: &LockedNode, path: &str) -> Result<Option<String>> {
-    if !path.contains('/')
-        && let Some(raw) = fetch_locked_scan_files(node, &[path])
-            .ok()
-            .flatten()
-            .and_then(|files| files.into_iter().next())
-    {
-        return Ok(raw);
+    // why git couldn't read it, when it tried and failed rather than having
+    // no way to, as that is often what says why the download fails too
+    let mut sparse_failure = None;
+    if !path.contains('/') {
+        match fetch_locked_scan_files(node, &[path]) {
+            Ok(Some(files)) => {
+                if let Some(raw) = files.into_iter().next() {
+                    return Ok(raw);
+                }
+            },
+            Ok(None) | Err(FetchError::SparseUnsupported(_)) => {},
+            Err(err) => sparse_failure = Some(err),
+        }
     }
     let scratch = tempfile::tempdir()?;
-    let root = fetch_verified_tree_into(node, scratch.path())?.canonicalize()?;
+    let root = match fetch_verified_tree_into(node, scratch.path()) {
+        Ok(root) => root.canonicalize()?,
+        Err(err) => {
+            return Err(match sparse_failure.map(|why| one_line(&why.to_string())) {
+                Some(why) if !report_line(&err).contains(&why) => {
+                    err.context(format!("{why}; then downloading the tree failed too"))
+                },
+                Some(_) | None => err,
+            });
+        },
+    };
     let file = match root.join(path).canonicalize() {
         Ok(file) => file,
         Err(err) if err.kind() == ErrorKind::NotFound => return Ok(None),

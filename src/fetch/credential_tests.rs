@@ -34,7 +34,10 @@ use data_encoding::BASE64;
 use super::{
     auth::TEST_GIT_CONFIG,
     git,
+    locked_file,
+    report_line,
 };
+use crate::lock::LockedNode;
 
 const USER: &str = "boss@atagen.co";
 const SECRET: &str = "s3cr3t";
@@ -280,4 +283,33 @@ fn a_private_repo_reads_with_the_helpers_credential_for_it() {
         .trim_end_matches("/repo.git");
     assert!(asked.contains("protocol=http\n"), "{asked}");
     assert!(asked.contains(&format!("host={authority}\n")), "{asked}");
+}
+
+/// when git can't read a source's file and the download that follows fails
+/// too, both say why, the sparse fetch's first, as it's often the one that
+/// does
+#[test]
+fn a_failed_download_keeps_why_git_failed() {
+    if !git_or_skip() {
+        return;
+    }
+    let dir = tempfile::tempdir().expect("scratch");
+    let root = dir.path().canonicalize().expect("canonical scratch");
+    bare_repo(&root);
+    let url = format!("{}/repo.git", serve(&root));
+    let node = LockedNode::from_value(serde_json::json!({
+        "type": "git",
+        "url": url,
+        "rev": "1111111111111111111111111111111111111111",
+        "narHash": "sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+    }))
+    .expect("a git node");
+    TEST_GIT_CONFIG.with_borrow_mut(|set| *set = Some(helper_config(&root)));
+    let found = locked_file(&node, "flake.lock");
+    TEST_GIT_CONFIG.with_borrow_mut(|set| *set = None);
+    let line = report_line(&found.expect_err("no such rev"));
+    assert!(
+        line.contains("; then downloading the tree failed too: "),
+        "{line}"
+    );
 }
