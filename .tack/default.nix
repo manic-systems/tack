@@ -18,6 +18,7 @@ let
     filter
     foldl'
     fromJSON
+    genList
     genericClosure
     hashFile
     head
@@ -1512,6 +1513,65 @@ let
               value;
         };
 
+      # the parts of a path inside a tree, or null where `..` leaves it
+      treePath =
+        path:
+        foldl' (
+          parts: part:
+          if parts == null || part == "" || part == "." then
+            parts
+          else if part != ".." then
+            parts ++ [ part ]
+          else if parts == [ ] then
+            null
+          else
+            genList (elemAt parts) (length parts - 1)
+        ) [ ] (filter isString (split "/" path));
+
+      # where a flake.lock node sits: its source, and the dir in it. a
+      # relative `path` node is a path in the flake its `parent` names (the
+      # flake owning the lock by default), as nix has it, and isn't fetched
+      lockSource =
+        {
+          upLock,
+          ownerSource,
+          nodeName,
+        }:
+        let
+          node = upLock.nodes.${nodeName};
+          inherit (node) locked;
+          what = "flake.lock node '${nodeName}'";
+          relative = (locked.type or "") == "path" && substring 0 1 locked.path != "/";
+          parentName = resolveSpec {
+            inherit upLock;
+            spec = node.parent or [ ];
+          };
+          parent =
+            if parentName == upLock.root then
+              ownerSource
+            else
+              lockSource {
+                inherit upLock ownerSource;
+                nodeName = parentName;
+              };
+          inside = treePath "${parent.subdir}/${locked.path}/${locked.dir or ""}";
+        in
+        if !relative then
+          {
+            sourceInfo = fetchLocked {
+              inherit what;
+              locked = removeAttrs locked [ "dir" ];
+            };
+            subdir = locked.dir or "";
+          }
+        else if inside == null then
+          throw "tack: ${what} has path '${locked.path}', which leaves the source of the flake holding it"
+        else
+          {
+            inherit (parent) sourceInfo;
+            subdir = concatStringsSep "/" inside;
+          };
+
       mkCallerNodes =
         {
           upLock,
@@ -1521,6 +1581,7 @@ let
           selfFollowed,
           rootInputs,
           lockOwner,
+          ownerSource,
           deepFollows,
           omit,
         }:
@@ -1554,10 +1615,11 @@ let
                   spec = ref;
                 };
                 childNode = upLock.nodes.${childName};
-                childSrc = fetchLocked {
-                  what = "flake.lock node '${childName}'";
-                  locked = removeAttrs childNode.locked [ "dir" ];
+                child = lockSource {
+                  inherit upLock ownerSource;
+                  nodeName = childName;
                 };
+                childSrc = child.sourceInfo;
               in
               # `follows = ""` locks as [ ], the flake owning the lock
               if ref == [ ] then
@@ -1570,18 +1632,19 @@ let
                     upLock
                     rootInputs
                     lockOwner
+                    ownerSource
                     omit
                     ;
                   nodeName = childName;
                   sourceInfo = childSrc;
-                  dir = childNode.locked.dir or null;
+                  dir = if child.subdir == "" then null else child.subdir;
                   follows = deepFollows;
                 }
-              else if childNode.locked ? dir then
+              else if child.subdir != "" then
                 inputNode (
                   childSrc
                   // {
-                    outPath = childSrc.outPath + "/" + childNode.locked.dir;
+                    outPath = childSrc.outPath + "/" + child.subdir;
                     sourceInfo = childSrc;
                   }
                 )
@@ -1619,6 +1682,8 @@ let
           omit,
           rootInputs ? null,
           lockOwner ? null,
+          # the source and dir of the flake owning upLock
+          ownerSource,
         }:
         let
           raw = import (flakeDir + "/flake.nix");
@@ -1647,6 +1712,7 @@ let
             selfFollowed = levelFollows.selfFollowed or [ ];
             rootInputs = if rootInputs == null then callerNodes else rootInputs;
             lockOwner = if lockOwner == null then node else lockOwner;
+            inherit ownerSource;
           };
           callerInputs = mapAttrs (_: node: node.value) callerNodes;
 
@@ -1712,6 +1778,7 @@ let
           omit,
           rootInputs,
           lockOwner,
+          ownerSource,
         }:
         evalFlake {
           inherit
@@ -1721,6 +1788,7 @@ let
             omit
             rootInputs
             lockOwner
+            ownerSource
             ;
           flakeDir = sourceInfo.outPath + (if dir == null then "" else "/" + dir);
           levelFollows = follows;
@@ -1751,6 +1819,10 @@ let
           nodeName = rootNode;
           levelFollows = f.level;
           deepFollows = f.deep;
+          ownerSource = {
+            inherit sourceInfo;
+            subdir = pin.dir or "";
+          };
         });
 
       evalFetch =

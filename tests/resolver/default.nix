@@ -190,4 +190,13 @@ assert
     }) (resolver { resolverDir = ./self-lock; }).selfref;
   in
   toString selfref.child.up == toString ./self-follows && selfref.child.up.child ? up;
+# a relative path in a flake.lock is a path in the flake holding it, or in
+# the one its parent names, and may not leave that flake's source
+assert
+  let
+    rel = (resolver { resolverDir = ./rel-lock; }).rel;
+  in
+  toString rel.sub == toString ./rel-flake/sub
+  && toString rel.sub.leaf == toString ./rel-flake/sub/leaf
+  && !(builtins.tryEval (toString rel.inputs.esc)).success;
 true
