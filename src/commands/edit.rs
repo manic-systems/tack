@@ -93,7 +93,6 @@ pub fn add(project: &Project, args: &AddArgs) -> Result<()> {
         .into_iter()
         .find(|input| input.name == *name)
         .and_then(|input| input.tag);
-    project.save_pins(&doc)?;
 
     let localized = source::localize_path_url_with_warning(&expanded, project.dir());
     if let Some(warning) = localized.warning {
@@ -111,8 +110,11 @@ pub fn add(project: &Project, args: &AddArgs) -> Result<()> {
         )
         .map(|pin| (pin, followed.tag))
     });
+    // pins.toml is saved only with the lock entry, so a pin that can't be
+    // locked isn't kept
     match fetched {
         Ok((fetched_pin, chosen)) => {
+            project.save_pins(&doc)?;
             let (node, identity) = fetched_pin.into_parts();
             let date = Dates::between(None, &node).new.map(render::date);
             let mut lk = project.load_lock()?;
@@ -134,15 +136,22 @@ pub fn add(project: &Project, args: &AddArgs) -> Result<()> {
             }
         },
         Err(err) => {
+            print_fetch_warnings();
             let why = fetch::report_line(&err);
-            println!("added {name} to pins.toml, but locking failed: {why}");
-            println!("  fix the url and run `tack update {name}`");
+            user_bail!(
+                "can't lock {name}, so it wasn't added; fix the url and add it again: {why}"
+            );
         },
     }
+    print_fetch_warnings();
+    Ok(())
+}
+
+/// prints, once each, what fetching warned about
+fn print_fetch_warnings() {
     for warning in fetch::drain_fetch_warnings() {
         eprintln!("tack: {warning}");
     }
-    Ok(())
 }
 
 fn check_free(doc: &pins::PinsDoc, name: &str) -> Result<()> {
@@ -296,3 +305,7 @@ pub fn set_frozen(project: &Project, names: &[String], frozen: bool) -> Result<(
     }
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "edit_tests.rs"]
+mod tests;
