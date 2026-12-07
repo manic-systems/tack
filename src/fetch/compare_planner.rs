@@ -268,7 +268,21 @@ impl CompareJob {
         if SourceId::from_locked(head).as_ref() != Some(&id) {
             return None;
         }
-        Self::from_source_id(&id, base.forge_rev()?, head.forge_rev()?)
+        // the id lowercases a git url to compare it; the url opened is the
+        // one written, as a path or a host's paths can tell case apart
+        let source = match (&id, head) {
+            (&SourceId::Git { .. }, &LockedNode::Git { ref url, .. }) => {
+                CompareSource::Git {
+                    url: url.split(['?', '#']).next().unwrap_or(url).to_owned(),
+                }
+            },
+            _ => CompareSource::from_source_id(&id)?,
+        };
+        Some(Self {
+            source,
+            base: base.forge_rev()?.to_owned(),
+            head: head.forge_rev()?.to_owned(),
+        })
     }
 }
 
@@ -304,8 +318,9 @@ impl CompareSource {
             },
             Source::Git { .. } => {
                 let target = source.git_target()?;
+                // as written: a path or a host's paths can tell case apart
                 Some(Self::Git {
-                    url: target.url.to_ascii_lowercase(),
+                    url: target.url.into_owned(),
                 })
             },
             Source::Tarball { .. } | Source::Path { .. } => None,
@@ -491,3 +506,7 @@ fn is_missing_remote_commit(job: &CompareJob, err: &FetchError) -> bool {
         | FetchError::Forge(_) => false,
     }
 }
+
+#[cfg(test)]
+#[path = "compare_planner_tests.rs"]
+mod tests;
