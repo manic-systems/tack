@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: EUPL-1.2
+
+[tack]
+recomposable = true
+
+# not original, so following a consumer's dep shows
+[inputs.dep]
+type = "fetch"
+url  = "path:../../replacement"

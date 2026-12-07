@@ -495,7 +495,9 @@ a target that isn't a top-level pin of yours is locked by `tack update` from the
 
 opt out with [`exclude_follow`](#exclude_follow) at the pin or group level. a pin level `follows` overrides `all_follow`.
 
-a rule onto a path skips the inputs of the pin that path starts from. a path that runs through an input the same rule rewires any deeper than that recurses forever at evaluation. point the rule at a pin instead, or at a path that doesn't pass through such an input.
+a target that walks a path is resolved as it is without the rules onto it, so the walk can run through the very inputs those rules rewire. with `nixpkgs` following `nixos-core/base/nixpkgs`, `nixpkgs = "nixpkgs"` takes `base`'s own `nixpkgs`, and every input named `nixpkgs`, `nixos-core`'s and `base`'s included, then shares that one copy.
+
+a rule onto a pin itself, like `nixpkgs = "nixpkgs"` with a `nixpkgs` pin, doesn't apply to that pin's own inputs, which would follow it.
 
 ## [omit_inputs]
 

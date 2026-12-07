@@ -274,6 +274,9 @@ let
       pkgs ? null,
       system ? builtins.currentSystem or null,
       fetch_mode ? null,
+      # internal: the [all_follow] rules a variant of this resolver drops, see
+      # variants
+      __without ? [ ],
     }:
     let
       pins = fromTOML (readFile (resolverDir + "/pins.toml"));
@@ -385,7 +388,7 @@ let
         else
           throw "tack: ${location} has both '${elemAt (scopedName clash) 1}' and '${clash}', keep only one";
 
-      all_follow = normalizeRules all_follow_raw;
+      all_follow = removeAttrs (normalizeRules all_follow_raw) __without;
 
       # flatten `target = [aliases]` rows alongside `alias = "target"` rows
       normalizeRules =
@@ -960,14 +963,51 @@ let
               path = tail path;
             };
 
+      # a global rule's target, through top-level follows
+      ruleTarget = key: flattenTarget [ ] all_follow.${key};
+
+      # a rule onto a path resolves it in a variant of this resolver without
+      # the rules onto that target. the walk may run through inputs those
+      # rules rewire, however it gets there (a flake.lock or top-level follow,
+      # a pin's follows, another rule), and would loop back to the target. a
+      # variant reads the same pins, and evaluates only what the walk reaches
+      variants = listToAttrs (
+        map (target: {
+          name = target;
+          value = call {
+            inherit
+              overrides
+              flakeInputs
+              resolverDir
+              pkgs
+              system
+              fetch_mode
+              ;
+            __without = __without ++ filter (key: ruleTarget key == target) (attrNames all_follow);
+          };
+        }) (filter (target: match ".*/.*" target != null) (map ruleTarget (attrNames all_follow)))
+      );
+
+      # the node a global rule follows, which every input it rewires shares
+      ruleNode =
+        key:
+        let
+          target = ruleTarget key;
+        in
+        if variants ? ${target} then
+          walkTarget variants.${target}._patched.__tack_nodes target
+        else
+          walkTarget nodes all_follow.${key};
+
       followsFor =
         { name, pin }:
         let
-          # a rule into this pin's own inputs would make that input follow itself
           prefix = name + "/";
-          intoSelf = filter (
-            k: substring 0 (stringLength prefix) (flattenTarget [ ] all_follow.${k}) == prefix
-          ) (attrNames all_follow);
+          # a rule onto this pin itself would make its own inputs follow it
+          selfTargeted = filter (k: ruleTarget k == name) (attrNames all_follow);
+          intoSelf = filter (k: substring 0 (stringLength prefix) (ruleTarget k) == prefix) (
+            attrNames all_follow
+          );
           local = pin.follows or { };
           sameEdge = filter (
             k:
@@ -979,7 +1019,7 @@ let
         in
         {
           level = {
-            global = removeAttrs all_follow intoSelf;
+            global = removeAttrs all_follow selfTargeted;
             # other pins follow these, so an omit must not throw them away
             selfFollowed = map (
               key:
@@ -1152,13 +1192,13 @@ let
 
       # `pin/input/...` walks the inputs and tack pins that pin was evaluated
       # with, as a flake.nix follows walks flake inputs
-      resolveFollows = mapAttrs (
-        _: target:
+      walkTarget =
+        pins: target:
         let
           path = filter isString (split "/" target);
           name = head path;
           pin =
-            nodes.${name} or (
+            pins.${name} or (
               if
                 any (alias: all_follow.${alias} == name && substring 0 5 alias != "tack:") (attrNames all_follow)
               then
@@ -1167,8 +1207,8 @@ let
                 throw "tack: follows target '${name}' is not a pin"
             );
         in
-        foldl' (followStep target) pin (tail path)
-      );
+        foldl' (followStep target) pin (tail path);
+      resolveFollows = mapAttrs (_: walkTarget nodes);
 
       # follow keys are `flake:name`, `tack:name`, or bare `name`
       # project onto one side, rekeyed to bare names; exclusions apply only
@@ -1228,9 +1268,10 @@ let
           side,
           policy,
           resolve,
+          resolveGlobal,
           inherited,
         }:
-        resolve (projectFollows {
+        resolveGlobal (projectFollows {
           inherit side;
           follows = policy.global;
           location = "all_follow";
@@ -1252,6 +1293,10 @@ let
         followLayersForSide {
           inherit side policy;
           resolve = resolveFollows;
+          # global rules are this resolver's own, by their scoped or bare key
+          resolveGlobal = mapAttrs (
+            name: _: ruleNode (if all_follow ? "${side}:${name}" then "${side}:${name}" else name)
+          );
           inherited = mapAttrs (_: inputNode) policy.inherited;
         };
 
@@ -1262,6 +1307,7 @@ let
         followLayersForSide {
           inherit side policy;
           resolve = resolveFollowMeta;
+          resolveGlobal = resolveFollowMeta;
           inherited = policy.inheritedMeta;
         };
 

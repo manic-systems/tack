@@ -107,4 +107,63 @@ assert toString inputs.viaauto == original;
 # (without the clash warning), and flake: still names the placeholder
 assert toString inputs.viaplaceholder == original;
 assert builtins.readFile inputs.placeholderinput == "";
+# an all_follow rule's target that runs through inputs the rule rewires
+# resolves as it is without the rule, and the rule applies everywhere
+assert
+  let
+    guarded = resolver { resolverDir = ./guard-fetch; };
+  in
+  toString guarded.dep == original && toString guarded.other.dep == original;
+assert toString (resolver { resolverDir = ./guard-flake; }).dep == original;
+# however the path gets there: an upstream top-level follow, an upstream
+# pin's own follows, or another rule; withdep's own dep is replacement
+assert toString (resolver { resolverDir = ./guard-alias; }).dep == replacement;
+assert toString (resolver { resolverDir = ./guard-table; }).dep == replacement;
+assert
+  let
+    rewired = resolver { resolverDir = ./guard-rule; };
+  in
+  toString rewired.dep == replacement && toString rewired.top.mid.dep == replacement;
+# two rules whose targets run through each other's inputs
+assert
+  let
+    mutual = resolver { resolverDir = ./guard-mutual; };
+  in
+  toString mutual.dep == original && toString mutual.top.mid == level2;
+# lock-follows locks dep to its nodes source
+assert
+  let
+    nodes = builtins.path {
+      path = ./lock-follows/nodes;
+      name = "source";
+    };
+  in
+  toString (resolver { resolverDir = ./guard-lock; }).dep == toString nodes;
+# or a flake.lock follows, from b's dep to a's, off the path
+assert
+  let
+    nodes = builtins.path {
+      path = ./alias-lock/nodes;
+      name = "source";
+    };
+  in
+  toString (resolver { resolverDir = ./guard-lock-alias; }).dep == toString nodes;
+# the variant a rule's target resolves in sees the flake inputs overriding
+# pins too, so the rule walks the input in place of top, as dep itself does
+assert
+  let
+    leaf = value: {
+      inherit value;
+      inputs = { };
+      tackInputs = { };
+    };
+    top._patched.__tack_nodes.mid = leaf null // {
+      tackInputs.dep = leaf ./replacement;
+    };
+    guarded = resolver {
+      resolverDir = ./guard-fetch;
+      flakeInputs = { inherit top; };
+    };
+  in
+  toString guarded.dep == replacement && toString guarded.other.dep == replacement;
 true

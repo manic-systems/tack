@@ -1,0 +1,10 @@
+{
+  "real": {
+    "type": "path",
+    "path": "../../withdep"
+  },
+  "m": {
+    "type": "path",
+    "path": "../../level2"
+  }
+}
