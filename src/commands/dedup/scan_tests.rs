@@ -411,8 +411,9 @@ fn trees_on_disk_are_scanned_in_place() {
         .documents
         .scan(&["e".to_owned()], &omit, &follow, PinType::Flake);
 
-    // a path pin's identity is its path
-    assert_eq!(revs(&result), ["local", "../x"]);
+    // a relative path pin is a directory of this project, no source to
+    // compare with another's, though it is still scanned
+    assert_eq!(revs(&result), ["local"]);
     let nested = tmp.path().join("sub/.tack/../x");
     assert!(matches!(
         result.transitive[0].source,

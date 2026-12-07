@@ -336,3 +336,54 @@ fn a_broken_pins_toml_says_where_from_every_command() {
         assert!(!line.contains('\n'), "{line}");
     }
 }
+
+/// a relative `path` is a directory of the flake or project that holds it,
+/// so `up`'s `path:../x`s are other directories than the project's own
+/// `path:../X`: dedup takes neither for a copy of the other, nor suggests
+/// one follow the other
+#[test]
+fn relative_paths_of_different_flakes_are_no_duplicates() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let project = new_project(&root);
+    // the project's own `X`, at root/X, which a case-folding grouping took for
+    // the `x`s of `up`
+    fs::create_dir_all(root.join("X")).unwrap();
+    // `up`, whose flake and tack project each have an `x` of their own
+    let up = root.join("up");
+    fs::create_dir_all(up.join(".tack")).unwrap();
+    fs::write(
+        up.join("flake.lock"),
+        flake_lock(&[("x", json!({"type": "path", "path": "../x"}))]),
+    )
+    .unwrap();
+    fs::write(
+        up.join(".tack/pins.toml"),
+        "[inputs.x]\nurl = \"path:../x\"\n",
+    )
+    .unwrap();
+    fs::write(
+        up.join(".tack/pins.lock.json"),
+        json!({"x": {"type": "path", "path": "../x"}}).to_string(),
+    )
+    .unwrap();
+    fs::write(
+        project.pins_path(),
+        "[inputs.x]\nurl = \"path:../X\"\ntype = \"fetch\"\n\n[inputs.up]\nurl = \"path:../up\"\n",
+    )
+    .unwrap();
+    fs::write(
+        project.lock_path(),
+        json!({
+            "x": {"type": "path", "path": "../X"},
+            "up": {"type": "path", "path": "../up"},
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let dedup = dedup_report(&project).unwrap();
+    assert!(dedup.groups.is_empty(), "{dedup:?}");
+    assert!(dedup.follows.pin.is_empty(), "{dedup:?}");
+    assert!(dedup.follows.auto.is_empty(), "{dedup:?}");
+}

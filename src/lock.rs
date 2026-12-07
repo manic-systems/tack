@@ -994,6 +994,12 @@ impl LockedNode {
         }
     }
 
+    /// a `path` relative to the flake or project holding it, so a
+    /// different directory in each: no source to compare across them
+    pub fn is_relative_path(&self) -> bool {
+        matches!(*self, Self::Path { ref path, .. } if !path.starts_with('/'))
+    }
+
     pub fn forge_rev(&self) -> Option<&str> {
         match self {
             Self::Github { rev, .. } | Self::Gitlab { rev, .. } | Self::Git { rev, .. } => {

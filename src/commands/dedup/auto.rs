@@ -461,7 +461,10 @@ fn scan_input(
             FlakeVisit::Locked { name, locked, .. } => {
                 // an auto pin is the source's top, which a flake in a
                 // directory of it isn't
+                // and a relative path is a directory of this flake, which
+                // the auto pin would read from the project's `.tack`
                 if locked.dir().is_none()
+                    && !locked.is_relative_path()
                     && let Some(target) = aliases.target_for(name)
                 {
                     batch
