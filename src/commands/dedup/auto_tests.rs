@@ -124,3 +124,55 @@ fn path_pins_and_patched_trees_seed_auto_pins() {
     );
     assert_eq!(seeds(&patched_pin, &patched_lock, &tack_dir), ["patched"]);
 }
+
+/// seeding reads the flake in the pin's `dir`, as the resolver does, and a
+/// copy in a directory of the source never seeds the auto pin, which the
+/// resolver evaluates as the source's top
+#[test]
+fn seeding_honours_dir() {
+    let tmp = tempfile::tempdir().unwrap();
+    let tack_dir = tmp.path().join(".tack");
+    fs::create_dir_all(&tack_dir).unwrap();
+    write(tmp.path(), "e/flake.lock", &flake_lock_at("top"));
+    write(tmp.path(), "e/sub/flake.lock", &flake_lock_at("sub"));
+    let in_dir =
+        flake_lock_at("in-dir").replace(r#""rev":"in-dir""#, r#""rev":"in-dir","dir":"sub2""#);
+    write(tmp.path(), "f/flake.lock", &in_dir);
+
+    let in_sub = pin("[inputs.e]\nurl = \"path:./e\"\ndir = \"sub\"\n");
+    let e_lock = r#"{"e": {"type": "path", "path": "../e"}}"#;
+    assert_eq!(seeds(&in_sub, e_lock, &tack_dir), ["sub"]);
+
+    let top = pin("[inputs.f]\nurl = \"path:./f\"\n");
+    let f_lock = r#"{"f": {"type": "path", "path": "../f"}}"#;
+    assert_eq!(seeds(&top, f_lock, &tack_dir), Vec::<String>::new());
+}
+
+/// a flake in a directory of a source is another flake, so an auto pin of
+/// the source's top never moves to it, and one locked in a directory before
+/// this stays there
+#[test]
+fn restrict_to_seed_identity_keeps_the_seeds_directory() {
+    let mut in_dir = serde_json::json!({
+        "type": "github", "owner": "o", "repo": "x", "rev": "in-dir", "dir": "sub2",
+    });
+    let mut obs = vec![
+        LockObservation::new(100, github_node_in("o", "x", "current")),
+        LockObservation::new(900, LockedNode::from_value(in_dir.clone()).unwrap()),
+        LockObservation::new(800, github_node_in("o", "x", "sibling")),
+    ];
+    restrict_to_seed_identity(&mut obs);
+    let revs = obs
+        .iter()
+        .map(|entry| node_rev(&entry.node))
+        .collect::<Vec<_>>();
+    assert_eq!(revs, ["current", "sibling"]);
+
+    in_dir["rev"] = serde_json::json!("current");
+    let mut locked_in_dir = vec![
+        LockObservation::new(100, LockedNode::from_value(in_dir).unwrap()),
+        LockObservation::new(900, github_node_in("o", "x", "top")),
+    ];
+    restrict_to_seed_identity(&mut locked_in_dir);
+    assert_eq!(locked_in_dir.len(), 1);
+}

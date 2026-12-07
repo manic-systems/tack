@@ -409,16 +409,21 @@ fn scan_input(
     let node = lock.get(&input.name)?;
     let path = vec![input.name.clone()];
     let mut batch = ScanBatch::default();
+    // the resolver reads the flake in the pin's `dir`, not the source's top
+    let file = input.dir.as_deref().map_or_else(
+        || ScanFile::FlakeLock.as_path().to_owned(),
+        |subdir| format!("{subdir}/{}", ScanFile::FlakeLock.as_path()),
+    );
     // update reports a patched tree it couldn't build, so an unpatched read
     // needs no warning here
     let read = match local::locate(input, node, lock, tack_dir).source {
         PinSource::Local(root) => {
-            local::read_in_tree(&root, ScanFile::FlakeLock.as_path())
-                .with_context(|| format!("read flake.lock in {}", root.display()))
+            local::read_in_tree(&root, &file)
+                .with_context(|| format!("read {file} in {}", root.display()))
                 .erase()
         },
         PinSource::Locked(&(LockedNode::Path { .. } | LockedNode::Indirect { .. })) => return None,
-        PinSource::Locked(locked) => fetch::locked_scan_file(locked, ScanFile::FlakeLock.as_path()),
+        PinSource::Locked(locked) => fetch::locked_scan_file(locked, &file),
     };
     let raw_body = match read {
         Ok(Some(raw)) => raw,
@@ -454,7 +459,11 @@ fn scan_input(
     walk_flake_lock(&parsed, root, &path, &omit, &follow, |visit| {
         match visit {
             FlakeVisit::Locked { name, locked, .. } => {
-                if let Some(target) = aliases.target_for(name) {
+                // an auto pin is the source's top, which a flake in a
+                // directory of it isn't
+                if locked.dir().is_none()
+                    && let Some(target) = aliases.target_for(name)
+                {
                     batch
                         .observations
                         .push((target.clone(), LockObservation::from(locked.clone())));
@@ -471,16 +480,20 @@ fn scan_input(
     Some(batch)
 }
 
-/// fetch method affects the nar
+/// the observations of the first's source, as its kind locks it, and in its
+/// directory: a flake in another directory of a source is another flake,
+/// so not a copy of it
 fn restrict_to_seed_identity(observations: &mut Vec<LockObservation>) {
     let Some(seed) = observations.first() else {
         return;
     };
     let reference_id = SourceId::from_locked(&seed.node);
     let reference_kind = discriminant(&seed.node);
+    let reference_dir = seed.node.dir().map(str::to_owned);
     observations.retain(|obs| {
         discriminant(&obs.node) == reference_kind
             && SourceId::from_locked(&obs.node) == reference_id
+            && obs.node.dir() == reference_dir.as_deref()
     });
 }
 

@@ -940,6 +940,21 @@ impl LockedNode {
         }?;
         u64::try_from(value).ok()
     }
+
+    /// the subdirectory a flake.lock node's flake sits in, which nix keeps
+    /// beside the locked attrs
+    pub fn dir(&self) -> Option<&str> {
+        match self {
+            Self::Github { extra, .. }
+            | Self::Gitlab { extra, .. }
+            | Self::Git { extra, .. }
+            | Self::Tarball { extra, .. }
+            | Self::Fixed { extra, .. }
+            | Self::Indirect { extra, .. }
+            | Self::File { extra, .. }
+            | Self::Path { extra, .. } => extra.get("dir").and_then(Value::as_str),
+        }
+    }
 }
 
 fn default_gitlab_host() -> String {
