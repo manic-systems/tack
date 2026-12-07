@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: EUPL-1.2
 
+#[cfg(test)] use std::cell::RefCell;
 use std::{
     collections::{
         BTreeSet,
@@ -203,24 +204,27 @@ fn http_credentials() -> &'static Mutex<HashMap<String, Option<HttpCredential>>>
     CREDENTIALS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-pub(super) fn resolve_http_credential(host: &str) -> Option<HttpCredential> {
+/// the credential for the repo at `repo` on `host`, kept per repo, as a
+/// helper may answer each repo, or each port, of a host with its own, as
+/// git asks it with the repo's url
+pub(super) fn resolve_http_credential(host: &str, repo: &str) -> Option<HttpCredential> {
     let mut guard = http_credentials()
         .lock()
         .unwrap_or_else(PoisonError::into_inner);
-    if let Some(cached) = guard.get(host) {
+    if let Some(cached) = guard.get(repo) {
         return cached.clone();
     }
-    let resolved = ladder_credential(host);
-    guard.insert(host.to_owned(), resolved.clone());
+    let resolved = ladder_credential(host, repo);
+    guard.insert(repo.to_owned(), resolved.clone());
     resolved
 }
 
-fn ladder_credential(host: &str) -> Option<HttpCredential> {
+fn ladder_credential(host: &str, repo: &str) -> Option<HttpCredential> {
     #[cfg(test)]
     if let Some(seeded) = test_credential_override(host) {
         return Some(seeded);
     }
-    token_or_netrc_credential(host).or_else(|| git_helper_credential(host))
+    token_or_netrc_credential(host).or_else(|| git_helper_credential(repo))
 }
 
 /// git only asks a credential helper after a 401, so a helper login must not
@@ -231,37 +235,44 @@ pub(super) fn token_or_netrc_credential(host: &str) -> Option<HttpCredential> {
         .or_else(|| netrc_credential(host))
 }
 
+// the git config a test's credential helper is in, none by default, so
+// `git_helper_credential` runs no helper
 #[cfg(test)]
-fn test_credential_override(host: &str) -> Option<HttpCredential> {
-    test_credentials()
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .get(host)
-        .cloned()
+thread_local! {
+    pub(super) static TEST_GIT_CONFIG: RefCell<Option<PathBuf>> = const {
+        RefCell::new(None)
+    };
 }
 
 #[cfg(test)]
-fn test_credentials() -> &'static Mutex<HashMap<String, HttpCredential>> {
-    static OVERRIDES: OnceLock<Mutex<HashMap<String, HttpCredential>>> = OnceLock::new();
-    OVERRIDES.get_or_init(|| Mutex::new(HashMap::new()))
+fn test_credential_override(host: &str) -> Option<HttpCredential> {
+    TEST_CREDENTIALS.with_borrow(|seeded| seeded.get(host).cloned())
+}
+
+// credentials a test seeds for a host, kept to its thread, as tests share
+// loopback hosts
+#[cfg(test)]
+thread_local! {
+    static TEST_CREDENTIALS: RefCell<HashMap<String, HttpCredential>> =
+        RefCell::new(HashMap::new());
 }
 
 #[cfg(test)]
 pub(super) fn seed_resolvable_credential(host: &str, username: &str, secret: &str) {
-    test_credentials()
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .insert(
+    TEST_CREDENTIALS.with_borrow_mut(|seeded| {
+        seeded.insert(
             host.to_owned(),
             HttpCredential::new(username.to_owned(), secret),
         );
+    });
 }
 
-pub(super) fn cached_http_credential(host: &str) -> Option<HttpCredential> {
+/// the credential [`resolve_http_credential`] found for the repo at `repo`
+pub(super) fn cached_http_credential(repo: &str) -> Option<HttpCredential> {
     http_credentials()
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
-        .get(host)
+        .get(repo)
         .cloned()
         .flatten()
 }
@@ -395,13 +406,28 @@ fn netrc_tokens(contents: &str) -> Vec<String> {
     tokens
 }
 
-fn git_helper_credential(host: &str) -> Option<HttpCredential> {
+/// what git's credential helpers give for the repo at `repo`, asked as git
+/// asks them, with the repo's url, so its scheme and port, and
+/// `credential.useHttpPath` and config scoped to a url, apply as they do to
+/// git. A helper may answer with a `host` or `url` of its own, a login
+/// page's, say, which git ignores, and so does this: only its username and
+/// password are read
+fn git_helper_credential(repo: &str) -> Option<HttpCredential> {
+    let mut command = Command::new("git");
     // tests never run the user's credential helpers, which may start agents,
-    // prompt or hand a real credential to a test server
-    if cfg!(test) {
-        return None;
+    // prompt or hand a real credential to a test server, only one a test
+    // configures
+    #[cfg(test)]
+    {
+        let config = TEST_GIT_CONFIG.with_borrow(Clone::clone)?;
+        if let Some(dir) = config.parent() {
+            command.current_dir(dir);
+        }
+        command
+            .env("GIT_CONFIG_GLOBAL", config)
+            .env("GIT_CONFIG_NOSYSTEM", "1");
     }
-    let mut child = Command::new("git")
+    let mut child = command
         .args(["credential", "fill"])
         .env("GIT_TERMINAL_PROMPT", "0")
         .stdin(Stdio::piped())
@@ -413,7 +439,7 @@ fn git_helper_credential(host: &str) -> Option<HttpCredential> {
         use std::io::Write as _;
 
         let mut stdin = child.stdin.take()?;
-        write!(stdin, "protocol=https\nhost={host}\n\n").ok()?;
+        write!(stdin, "url={repo}\n\n").ok()?;
     }
     let output = child.wait_with_output().ok()?;
     if !output.status.success() {

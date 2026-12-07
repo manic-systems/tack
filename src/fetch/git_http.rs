@@ -588,7 +588,7 @@ fn send_ureq(
     if !sent_auth && let Some(known_host) = host.as_deref() {
         // auth failure gets 404 instead of 401
         // our own credential has to come before the configured one
-        let own = auth::cached_http_credential(known_host).or_else(|| {
+        let own = auth::cached_http_credential(repo_url(url)).or_else(|| {
             extra_header::for_url(url, reach)
                 .iter()
                 .any(ExtraHeader::is_authorization)
@@ -638,7 +638,7 @@ fn retry_with_auth(
     let label = host.unwrap_or("the remote");
     let resolved = host
         .filter(|_| !sent_auth)
-        .and_then(auth::resolve_http_credential);
+        .and_then(|known| auth::resolve_http_credential(known, repo_url(attempt.url)));
     let Some(cred) = resolved else {
         return Ok(failed_response(HttpFailure::no_usable_credential(label)));
     };
@@ -655,6 +655,16 @@ fn retry_with_auth(
         SendOutcome::Failed(failure) => Ok(failed_response(failure)),
         SendOutcome::Unauthorized => Ok(failed_response(HttpFailure::no_usable_credential(label))),
     }
+}
+
+/// the repo a smart-http request is for, as git names it to its credential
+/// helpers: its url without the service's own path and query
+fn repo_url(url: &str) -> &str {
+    let path = url.split_once('?').map_or(url, |(path, _)| path);
+    ["/info/refs", "/git-upload-pack", "/git-receive-pack"]
+        .into_iter()
+        .find_map(|service| path.strip_suffix(service))
+        .unwrap_or(path)
 }
 
 fn apply_headers<B>(mut request: RequestBuilder<B>, headers: &[String]) -> RequestBuilder<B> {

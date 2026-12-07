@@ -7,6 +7,7 @@ use crate::source::Source;
 mod archive;
 mod auth;
 pub mod compare_planner;
+#[cfg(test)] mod credential_tests;
 mod error;
 mod extra_header;
 pub mod forge;
