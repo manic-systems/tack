@@ -94,6 +94,7 @@ let
     "gitlab"
     "git"
     "tarball"
+    "file"
     "path"
     "indirect"
   ];
@@ -884,6 +885,10 @@ let
           "lastModified"
         ];
         indirect = [ "id" ];
+        file = [
+          "url"
+          "narHash"
+        ];
         path = [
           "path"
           "narHash"

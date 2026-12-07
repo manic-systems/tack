@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: EUPL-1.2
+
+# root pins locked as nix's `file` type: the empty file flakes use for
+# placeholder inputs, and a real one, locked by the store path of
+# original/marker
+[inputs.empty]
+type = "fetch"
+url  = "file:///dev/null"
+
+[inputs.marker]
+type = "fetch"
+url  = "file:///nix/store/agqfxz7l1lzb33v2gx6hllg22hpw6v64-marker"

@@ -210,4 +210,26 @@ assert
   builtins.readFile "${escape.inside}/flake.nix"
   == builtins.readFile ./self-follows/nodes/child/flake.nix
   && !(builtins.tryEval (toString escape.esc)).success;
+# a root pin locked as nix's `file` type is fetched as nix does; marker's url
+# is original/marker's store path
+assert
+  let
+    files =
+      builtins.seq
+        (builtins.path {
+          path = ./original/marker;
+          name = "marker";
+        })
+        (resolver {
+          resolverDir = ./file-pin;
+        });
+  in
+  builtins.readFile files.empty == ""
+  && builtins.readFile files.marker == builtins.readFile ./original/marker
+  &&
+    files._meta.empty == {
+      type = "file";
+      url = "file:///dev/null";
+      narHash = "sha256-d6xi4mKdjkX2JFicDIv5niSzpyI0m/Hnm8GGAIU04kY=";
+    };
 true
