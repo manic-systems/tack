@@ -250,28 +250,69 @@ fn store_dir(project: &Project) -> PathBuf {
         |_| PathBuf::from(".tack-state"),
         |dirs| dirs.state_dir().unwrap_or_else(|| dirs.data_dir()),
     );
-    let root = base.join("tack");
-    let stable = root.join(project_key(project.dir()));
-    let legacy = root.join(legacy_project_key(project.dir()));
-    if !stable.exists() && legacy.exists() && fs::rename(&legacy, &stable).is_err() {
-        return legacy;
+    store_dir_in(&base.join("tack"), project.dir())
+}
+
+/// the project's history under `root`, keyed by the project's canonical
+/// path, so every spelling of it, `./` or a symlink, shares one history and
+/// one lock; a history kept under the path as spelled, as tack kept it
+/// before, or under the legacy key, moves there
+pub(super) fn store_dir_in(root: &Path, project: &Path) -> PathBuf {
+    let spelled = absolute(project);
+    let stable = root.join(content_key(&canonical(&spelled)));
+    if stable.exists() {
+        return stable;
+    }
+    let keyed = |key: String| root.join(key);
+    for earlier in [
+        keyed(content_key(&spelled.to_string_lossy())),
+        keyed(legacy_content_key(&spelled.to_string_lossy())),
+    ] {
+        if earlier.exists() {
+            return if fs::rename(&earlier, &stable).is_ok() {
+                stable
+            } else {
+                earlier
+            };
+        }
     }
     stable
 }
 
-fn project_key(project: &Path) -> String {
-    content_key(&project_identity(project))
-}
-
-fn legacy_project_key(project: &Path) -> String {
-    legacy_content_key(&project_identity(project))
-}
-
-fn project_identity(project: &Path) -> String {
-    let abs = if project.is_absolute() {
+fn absolute(project: &Path) -> PathBuf {
+    if project.is_absolute() {
         project.to_path_buf()
     } else {
         env::current_dir().map_or_else(|_| project.to_path_buf(), |cwd| cwd.join(project))
+    }
+}
+
+/// the path with its symlinks and `.`/`..` resolved as far as it exists, and
+/// the rest, a project `init` hasn't made yet, taken lexically
+fn canonical(path: &Path) -> String {
+    let mut rest = Vec::new();
+    let mut existing = path;
+    let resolved = loop {
+        if let Ok(found) = existing.canonicalize() {
+            break found;
+        }
+        match (existing.parent(), existing.file_name()) {
+            (Some(parent), Some(name)) => {
+                rest.push(name.to_owned());
+                existing = parent;
+            },
+            _ => break existing.to_path_buf(),
+        }
     };
-    abs.to_string_lossy().into_owned()
+    let mut out = resolved;
+    for name in rest.into_iter().rev() {
+        match name.to_str() {
+            Some(".") => {},
+            Some("..") => {
+                out.pop();
+            },
+            _ => out.push(name),
+        }
+    }
+    out.to_string_lossy().into_owned()
 }

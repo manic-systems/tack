@@ -2,12 +2,15 @@
 
 use std::{
     fs,
+    os::unix::fs::symlink,
     path::Path,
 };
 
 use super::{
     HistoryStore,
     Snapshot,
+    snapshot::content_key,
+    store::store_dir_in,
 };
 use crate::project::Project;
 
@@ -66,4 +69,44 @@ fn undo_preserves_external_edits_as_redo_state() {
 
     store.redo(&project).unwrap();
     assert_eq!(read(&project), "manual\n");
+}
+
+/// every spelling of a project shares one history, and so one lock, and
+/// a history kept under the path as spelled moves to the canonical one
+#[test]
+fn every_spelling_of_a_project_shares_its_history() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path().canonicalize().unwrap();
+    let root = base.join("state");
+    let tack = base.join("proj/.tack");
+    fs::create_dir_all(&tack).unwrap();
+    fs::create_dir_all(base.join("proj/sub")).unwrap();
+    symlink(base.join("proj"), base.join("link")).unwrap();
+    let canonical = store_dir_in(&root, &tack);
+    for spelling in [
+        base.join("proj/./.tack"),
+        base.join("link/.tack"),
+        base.join("proj/sub/../.tack"),
+    ] {
+        assert_eq!(
+            store_dir_in(&root, &spelling),
+            canonical,
+            "{}",
+            spelling.display()
+        );
+    }
+    // a project init hasn't made yet keys as it will once made
+    let fresh = base.join("link/new/.tack");
+    assert_eq!(
+        store_dir_in(&root, &fresh),
+        store_dir_in(&root, &base.join("proj/new/.tack"))
+    );
+
+    // a history under the old key of a spelling moves to the canonical one
+    let spelled = base.join("link/.tack");
+    let old = root.join(content_key(&spelled.to_string_lossy()));
+    fs::create_dir_all(&old).unwrap();
+    fs::write(old.join("history.json"), "{}").unwrap();
+    assert_eq!(store_dir_in(&root, &spelled), canonical);
+    assert!(canonical.join("history.json").exists() && !old.exists());
 }
