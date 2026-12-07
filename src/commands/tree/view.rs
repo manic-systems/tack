@@ -31,7 +31,10 @@ pub fn print(report: &TreeReport) {
     TreeView::new(report).print(&report.pins);
     let style = Style::stdout();
     for (name, target) in &report.top_follows {
-        let follows = format!("follows {}", render::printable(target));
+        let rewired = rewired_target(&report.pins, target)
+            .map(|pin| format!(" {ARROW} {}", render::printable(&pin)))
+            .unwrap_or_default();
+        let follows = format!("follows {}{rewired}", render::printable(target));
         println!(
             "{}  {}",
             style.paint(Sgr::Bold, &render::printable(name)),
@@ -205,6 +208,35 @@ impl<'a> TreeView<'a> {
             render::printable(&source.url)
         )
     }
+}
+
+/// the pin a top-level follow `pin/input/…` reaches where a follow rule
+/// rewires a step of it, [`None`] where it reaches the pin's own lock node
+/// or can't be followed in the listed tree
+pub(super) fn rewired_target(pins: &[PinTree], target: &str) -> Option<String> {
+    let mut steps = target.split('/');
+    let head = steps.next()?;
+    let rest = steps.collect::<Vec<_>>();
+    let mut inputs = pins.iter().find(|pin| pin.name == head)?.inputs.as_slice();
+    for (index, &step) in rest.iter().enumerate() {
+        let input = inputs.iter().find(|input| input.name == step)?;
+        match input.target {
+            TreeTarget::FollowsPin(ref pin) => {
+                let mut reached = vec![pin.as_str()];
+                reached.extend(&rest[index + 1..]);
+                return Some(reached.join("/"));
+            },
+            TreeTarget::Locked {
+                inputs: ref children,
+                ..
+            } => inputs = children,
+            TreeTarget::Repeated(_)
+            | TreeTarget::Unknown(_)
+            | TreeTarget::FollowsInput(_)
+            | TreeTarget::Omitted => return None,
+        }
+    }
+    None
 }
 
 fn followed_pins(inputs: &[TreeInput]) -> Option<String> {

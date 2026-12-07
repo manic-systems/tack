@@ -295,3 +295,82 @@ fn a_flake_in_a_directory_keeps_it_in_its_url() {
 
     assert_eq!(urls(&inputs), ["github:o/u?dir=sub2", "github:o/u"]);
 }
+
+fn target_of<'a>(inputs: &'a [TreeInput], name: &str) -> &'a TreeTarget {
+    &inputs
+        .iter()
+        .find(|input| input.name == name)
+        .unwrap()
+        .target
+}
+
+/// a lock follows path leads where the resolver wires it: a step a follow
+/// rule rewires leads to that pin, an omitted one to nothing
+#[test]
+fn lock_follows_paths_are_shown_as_wired() {
+    let mut nodes = Map::new();
+    nodes.insert(
+        "root".to_owned(),
+        json!({"inputs": {"u": "u", "m": "m", "v": ["u"], "w": ["m", "x"], "y": ["m"]}}),
+    );
+    nodes.insert("u".to_owned(), json!({"locked": github("u")}));
+    nodes.insert(
+        "m".to_owned(),
+        json!({"locked": github("m"), "inputs": {"x": "x"}}),
+    );
+    nodes.insert("x".to_owned(), json!({"locked": github("x")}));
+    let lock = flake_lock(&nodes);
+    let kept = BTreeSet::new();
+    let wired = |omitted: &[&str]| {
+        Wiring {
+            first:         BTreeMap::from([("u", "b")]),
+            deeper:        BTreeMap::from([("x", "c")]),
+            omitted:       omitted.iter().map(|name| (*name).to_owned()).collect(),
+            kept:          &kept,
+            self_followed: BTreeSet::new(),
+        }
+    };
+
+    let inputs = Walk::new(&lock, wired(&[])).inputs(lock.root(), 0);
+    assert!(matches!(target_of(&inputs, "v"), TreeTarget::FollowsPin(pin) if pin == "b"));
+    assert!(matches!(target_of(&inputs, "w"), TreeTarget::FollowsPin(pin) if pin == "c"));
+    assert!(matches!(target_of(&inputs, "y"), TreeTarget::FollowsInput(path) if path == &["m"]));
+
+    let omitting = Walk::new(&lock, wired(&["m"])).inputs(lock.root(), 0);
+    assert!(matches!(target_of(&omitting, "y"), TreeTarget::Omitted));
+}
+
+/// a top-level follow into a pin's input reaches the pin a follow rule
+/// rewires that input to
+#[test]
+fn top_level_follows_show_where_they_are_rewired_to() {
+    let source = LockedSource {
+        url:           "github:o/m".to_owned(),
+        rev:           None,
+        last_modified: None,
+    };
+    let pin = PinTree {
+        name:   "a".to_owned(),
+        group:  None,
+        lock:   PinLock::Missing,
+        inputs: vec![
+            TreeInput {
+                name:   "m".to_owned(),
+                target: TreeTarget::FollowsPin("b".to_owned()),
+            },
+            TreeInput {
+                name:   "n".to_owned(),
+                target: TreeTarget::Locked {
+                    source,
+                    inputs: vec![],
+                },
+            },
+        ],
+    };
+    let pins = [pin];
+
+    assert_eq!(view::rewired_target(&pins, "a/m").as_deref(), Some("b"));
+    assert_eq!(view::rewired_target(&pins, "a/m/x").as_deref(), Some("b/x"));
+    assert_eq!(view::rewired_target(&pins, "a/n"), None);
+    assert_eq!(view::rewired_target(&pins, "a"), None);
+}

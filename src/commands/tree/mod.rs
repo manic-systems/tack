@@ -235,6 +235,14 @@ impl<'a> Wiring<'a> {
     }
 }
 
+/// where a follows path leads
+enum Reached<'a> {
+    Node(&'a str),
+    /// a pin, or an input of one, a follow rule rewired a step to
+    Pin(String),
+    Omitted,
+}
+
 struct Walk<'a> {
     flake_lock: &'a FlakeLock,
     wiring:     Wiring<'a>,
@@ -268,7 +276,15 @@ impl<'a> Walk<'a> {
                     TreeTarget::Omitted
                 } else {
                     match *input {
-                        FlakeInputRef::Follows(ref path) => TreeTarget::FollowsInput(path.clone()),
+                        FlakeInputRef::Follows(ref path) => {
+                            match self.follow(path, 0) {
+                                Some(Reached::Pin(pin)) => TreeTarget::FollowsPin(pin),
+                                Some(Reached::Omitted) => TreeTarget::Omitted,
+                                Some(Reached::Node(_)) | None => {
+                                    TreeTarget::FollowsInput(path.clone())
+                                },
+                            }
+                        },
                         FlakeInputRef::Node(ref child) => self.node(child, depth + 1)?,
                     }
                 };
@@ -278,6 +294,44 @@ impl<'a> Walk<'a> {
                 })
             })
             .collect()
+    }
+
+    /// where a lock follows path leads once the pin's wiring applies: as in
+    /// the resolver, it starts at the root's inputs as wired at the first
+    /// level, then each step takes the wired input of where it got to.
+    /// [`None`] at a dead end, a placeholder, or a loop of follows paths
+    fn follow(&self, path: &[String], hops: usize) -> Option<Reached<'a>> {
+        if hops > MAX_DEPTH {
+            return None;
+        }
+        let flake_lock = self.flake_lock;
+        let mut at = Reached::Node(flake_lock.root());
+        for (depth, step) in path.iter().enumerate() {
+            let node = match at {
+                Reached::Node(node) => node,
+                Reached::Pin(pin) => {
+                    return Some(Reached::Pin(format!("{pin}/{}", path[depth..].join("/"))));
+                },
+                Reached::Omitted => return None,
+            };
+            if let Some(pin) = self.wiring.target(step, depth) {
+                at = Reached::Pin(pin.to_owned());
+                continue;
+            }
+            let (_, input) = flake_lock.inputs(node).find(|&(name, _)| name == step)?;
+            if flake_lock.ref_is_placeholder(input) {
+                return None;
+            }
+            at = if self.wiring.omits(step, depth) {
+                Reached::Omitted
+            } else {
+                match *input {
+                    FlakeInputRef::Follows(ref nested) => self.follow(nested, hops + 1)?,
+                    FlakeInputRef::Node(ref child) => Reached::Node(child),
+                }
+            };
+        }
+        Some(at)
     }
 
     fn node(&mut self, node: &'a str, depth: usize) -> Option<TreeTarget> {
