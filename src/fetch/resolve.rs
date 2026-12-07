@@ -2,6 +2,7 @@
 
 use std::{
     borrow::Cow,
+    collections::BTreeMap,
     ffi::OsStr,
     fs::{
         self,
@@ -216,6 +217,7 @@ impl FetchedPin {
             Archive {
                 hash:     download.sha256,
                 out_hash: download.out_hash,
+                extra:    BTreeMap::new(),
             }
         }));
         self

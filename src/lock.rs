@@ -42,13 +42,8 @@ struct Entry {
     patched:   Option<PatchedTree>,
     /// who signed the locked rev, which makes it the anchor later updates
     /// verify from
-    #[serde(
-        rename = "signedBy",
-        default,
-        deserialize_with = "lenient_signed_by",
-        skip_serializing_if = "Option::is_none"
-    )]
-    signed_by: Option<SignedBy>,
+    #[serde(rename = "signedBy", default, skip_serializing_if = "Option::is_none")]
+    signed_by: Option<SignedByRecord>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     tag:       Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -56,13 +51,22 @@ struct Entry {
 }
 
 /// a record that doesn't parse reads as unsigned, so the node stays typed and
-/// the next update verifies from scratch
-fn lenient_signed_by<'de, D>(deserializer: D) -> Result<Option<SignedBy>, D::Error>
-where
-    D: Deserializer<'de>,
-{
-    Ok(Option::<Value>::deserialize(deserializer)?
-        .and_then(|value| SignedBy::deserialize(value).ok()))
+/// the next update of that pin verifies from scratch; until then it is written
+/// back as it was, so a newer tack's anchor survives updates of other pins
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(untagged)]
+enum SignedByRecord {
+    Read(SignedBy),
+    Kept(Value),
+}
+
+impl SignedByRecord {
+    const fn read(&self) -> Option<&SignedBy> {
+        match *self {
+            Self::Read(ref signed_by) => Some(signed_by),
+            Self::Kept(_) => None,
+        }
+    }
 }
 
 /// the signer behind a pin's anchor, and what to check before trusting it again
@@ -76,6 +80,9 @@ pub struct SignedBy {
     /// after it are known to be checked
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub since:  Option<String>,
+    /// fields a newer tack wrote, kept as they are
+    #[serde(flatten)]
+    pub extra:  ExtraFields,
 }
 
 /// a followed tag and the version it carries, set together so they never drift
@@ -177,15 +184,16 @@ impl LockFile {
     }
 
     pub fn signed_by(&self, name: &str) -> Option<&SignedBy> {
-        self.entries.get(name)?.signed_by.as_ref()
+        self.entries.get(name)?.signed_by.as_ref()?.read()
     }
 
     pub fn set_signed_by(&mut self, name: &str, signer: Option<SignedBy>) -> bool {
         let Some(entry) = self.entries.get_mut(name) else {
             return false;
         };
-        let changed = entry.signed_by != signer;
-        entry.signed_by = signer;
+        let record = signer.map(SignedByRecord::Read);
+        let changed = entry.signed_by != record;
+        entry.signed_by = record;
         changed
     }
 
@@ -283,6 +291,9 @@ pub struct PatchedTree {
     /// sha256 of the diff nix applies to rebuild this tree without tack
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub diff:          Option<String>,
+    /// fields a newer tack wrote, kept as they are
+    #[serde(flatten)]
+    pub extra:         ExtraFields,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
@@ -297,6 +308,9 @@ pub struct PatchDigest {
     /// the pull request's head commit when it was vendored
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub head:   Option<String>,
+    /// fields a newer tack wrote, kept as they are
+    #[serde(flatten)]
+    pub extra:  ExtraFields,
 }
 
 #[derive(Debug, Deserialize)]
@@ -427,6 +441,9 @@ pub struct Archive {
     pub hash:     String,
     #[serde(rename = "outHash")]
     pub out_hash: String,
+    /// fields a newer tack wrote, kept as they are
+    #[serde(flatten)]
+    pub extra:    ExtraFields,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]

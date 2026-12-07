@@ -2,7 +2,10 @@
 
 use std::{
     borrow::Cow,
-    collections::BTreeSet,
+    collections::{
+        BTreeMap,
+        BTreeSet,
+    },
     mem,
 };
 
@@ -234,6 +237,7 @@ fn check_signers(
                 signer: signer.to_string(),
                 keys: keyring.keys_digest(signer),
                 since,
+                extra: BTreeMap::new(),
             })
         },
         Err(err) => {
