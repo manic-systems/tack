@@ -64,7 +64,12 @@ fn gitlab_env_token() -> Option<&'static str> {
         .as_deref()
 }
 
+/// a credential from the environment; tests never read the user's, as they
+/// never run their credential helpers
 fn non_empty_env(key: &str) -> Option<String> {
+    if cfg!(test) {
+        return None;
+    }
     env::var(key).ok().filter(|value| !value.is_empty())
 }
 
@@ -88,7 +93,7 @@ fn nix_conf() -> &'static NixConf {
 }
 
 fn nix_conf_scrape_enabled() -> bool {
-    env_flag_enabled(env::var("TACK_NIX_CONF_TOKENS").ok().as_deref())
+    !cfg!(test) && env_flag_enabled(env::var("TACK_NIX_CONF_TOKENS").ok().as_deref())
 }
 
 pub(super) fn env_flag_enabled(value: Option<&str>) -> bool {
@@ -319,7 +324,10 @@ fn netrc_contents() -> &'static [String] {
                 .clone()
                 .unwrap_or_else(|| PathBuf::from("/etc/nix/netrc"))
         });
-        let home = etcetera::home_dir().ok().map(|dir| dir.join(".netrc"));
+        let home = etcetera::home_dir()
+            .ok()
+            .filter(|_| !cfg!(test))
+            .map(|dir| dir.join(".netrc"));
         nix.into_iter()
             .chain(home)
             .filter_map(|path| fs::read_to_string(path).ok())
@@ -386,6 +394,11 @@ fn netrc_tokens(contents: &str) -> Vec<String> {
 }
 
 fn git_helper_credential(host: &str) -> Option<HttpCredential> {
+    // tests never run the user's credential helpers, which may start agents,
+    // prompt or hand a real credential to a test server
+    if cfg!(test) {
+        return None;
+    }
     let mut child = Command::new("git")
         .args(["credential", "fill"])
         .env("GIT_TERMINAL_PROMPT", "0")
