@@ -164,6 +164,9 @@ let
   # recursive NAR hash of an empty file (`file:///dev/null`), used for placeholder flake inputs
   emptyFileHash = "sha256-d6xi4mKdjkX2JFicDIv5niSzpyI0m/Hnm8GGAIU04kY=";
 
+  # projects a consumer's follows may be forwarded through, see nestDepth
+  maxNestDepth = 64;
+
   # fetchTarball ignores access-tokens, so prefer fetchTree when available, except
   # for the public pins tack update marks
   fetchLocked =
@@ -334,6 +337,9 @@ let
       inheritedOverrideMeta = inheritedPolicy.meta or { };
       inheritedOmitted = inheritedPolicy.omitted or [ ];
       inheritedOmitLayers = (inheritedPolicy.omit or { }).layers or [ ];
+      # how many projects a consumer's policy came down through; a nesting
+      # cycle whose follows never close would forward it forever
+      nestDepth = inheritedPolicy.depth or 0;
       flakeCandidates = intersectAttrs allPins (
         removeAttrs flakeInputs [
           "self"
@@ -1344,6 +1350,7 @@ let
           override = {
             __tack_policy = {
               inherit omit omitted meta;
+              depth = nestDepth + 1;
               fetchMode = forcedMode;
               follows = followValues;
               followMeta = scopedFollowValues "tack" (followMetaForSide {
@@ -1821,26 +1828,29 @@ let
         // mapAttrs (name: _: inheritedOverrideMeta.${name} or { type = "upstream"; }) pinOverrides
       ) inheritedOmitted;
     in
-    builtins.seq all_omit_inputs (
-      builtins.seq
-        (checkFollowKeys {
-          follows = all_follow;
-          location = "all_follow";
-        })
-        (
-          self
-          // {
-            _meta = selfMeta;
-            _patched = ownPatched // {
-              _nested = nestedPatched // {
-                recurseForDerivations = true;
+    if nestDepth > maxNestDepth then
+      throw "tack: follows nest deeper than ${toString maxNestDepth} projects at ${toString resolverDir}, a nesting cycle whose follows never close"
+    else
+      builtins.seq all_omit_inputs (
+        builtins.seq
+          (checkFollowKeys {
+            follows = all_follow;
+            location = "all_follow";
+          })
+          (
+            self
+            // {
+              _meta = selfMeta;
+              _patched = ownPatched // {
+                _nested = nestedPatched // {
+                  recurseForDerivations = true;
+                };
+                # follows from a consumer (see followStep), skipped by nix-build
+                __tack_nodes = nodes;
               };
-              # follows from a consumer (see followStep), skipped by nix-build
-              __tack_nodes = nodes;
-            };
-            __functor = _: { ... }@args: call ({ inherit resolverDir; } // args);
-          }
-        )
-    );
+              __functor = _: { ... }@args: call ({ inherit resolverDir; } // args);
+            }
+          )
+      );
 in
 call { }

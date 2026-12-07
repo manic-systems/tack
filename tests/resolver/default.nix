@@ -166,4 +166,9 @@ assert
     };
   in
   toString guarded.dep == replacement && toString guarded.other.dep == replacement;
+# a follows chain through a nesting cycle that never closes stops at the
+# nesting cap rather than forwarding overrides forever
+assert !(builtins.tryEval (toString (import ./endless-a/.tack).hosts.x)).success;
+# one whose follows close stays well under it
+assert toString (import ./nest-modules/.tack).hosts.modules.hosts.shared == original;
 true

@@ -1,0 +1,71 @@
+{
+  "$graph": {
+    "digests": {
+      "features": "d0862ee882ec5d5da6946bac8796ffb6c6988559f94015a0d5db38073a999009",
+      "lock": "25615284b4de4f10723ac5de587211c311690147a62aabbeade008dc9325d0d3",
+      "pins": "0163a19a23ee8037d65539d033cc6c635021b0560dd51efeec516e0aee8327e8"
+    },
+    "inputs": "943fc2ecdbfdc71a6db1caf3891c31cfa436331c7455f38fcc41a0d29e9a40a3",
+    "live": {
+      "../../nest-hosts/.tack/default.nix": "features:d0862ee882ec5d5da6946bac8796ffb6c6988559f94015a0d5db38073a999009",
+      "../../nest-hosts/.tack/pins.lock.json": "lock:73ba9b718a2f6db7c6be141c9910169d893084f23f7a9faca29ff601a390b984",
+      "../../nest-hosts/.tack/pins.toml": "toml:bcae44f96d6ea974545dc2a03c7a0eaa00e1a95e94c413d1689ac78c351047fc",
+      "../../original/.tack/pins.toml": null
+    },
+    "nodes": {
+      ".": {
+        "inputs": {
+          "tack": {
+            "hosts": "hosts",
+            "shared": "shared"
+          }
+        },
+        "kind": "tack",
+        "ref": {
+          "path": "..",
+          "type": "path"
+        }
+      },
+      "hosts": {
+        "inputs": {
+          "tack": {
+            "modules": ".",
+            "shared": "shared"
+          }
+        },
+        "kind": "tack",
+        "ref": {
+          "path": "../../nest-hosts",
+          "type": "path"
+        },
+        "rewired": true,
+        "via": {
+          "tack": {
+            "shared": "follows:hosts"
+          }
+        }
+      },
+      "shared": {
+        "inputs": {},
+        "kind": "source",
+        "ref": {
+          "path": "../../original",
+          "type": "path"
+        }
+      }
+    },
+    "root": {
+      "hosts": "hosts",
+      "shared": "shared"
+    },
+    "version": 2
+  },
+  "hosts": {
+    "type": "path",
+    "path": "../../nest-hosts"
+  },
+  "shared": {
+    "type": "path",
+    "path": "../../original"
+  }
+}

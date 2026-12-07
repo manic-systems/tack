@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: EUPL-1.2
+
+[tack]
+recomposable = true
+
+[inputs.modules]
+follows = { x = "modules/hosts/x" }
+type    = "fetch"
+url     = "path:../../endless-a"
+
+[inputs.x]
+type = "fetch"
+url  = "path:../../replacement"

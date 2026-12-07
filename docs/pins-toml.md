@@ -244,7 +244,7 @@ url     = "gh:hyprwm/hypridle"
 follows = { nixpkgs = "hyprland/flake:nixpkgs", hyprlang = "hyprland/tack:hyprlang" }
 ````
 
-tack pins are resolved using their own resolver. if it is marked [recomposable](#tack), it will also use your follows and omits.
+tack pins are resolved using their own resolver. if it is marked [recomposable](#tack), it will also use your follows and omits. they're forwarded through at most 64 nested projects, so a nesting cycle whose follows never close stops there with an error.
 
 > [!NOTE]
 > a resolver of insufficient version will not offer its pins' inputs.
