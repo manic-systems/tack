@@ -199,4 +199,15 @@ assert
   toString rel.sub == toString ./rel-flake/sub
   && toString rel.sub.leaf == toString ./rel-flake/sub/leaf
   && !(builtins.tryEval (toString rel.inputs.esc)).success;
+# a flake.lock dir is a path in its node's source, and may not leave it
+assert
+  let
+    escape = builtins.seq (builtins.path {
+      path = ./self-follows/nodes;
+      name = "source";
+    }) (resolver { resolverDir = ./escape-lock; }).escape;
+  in
+  builtins.readFile "${escape.inside}/flake.nix"
+  == builtins.readFile ./self-follows/nodes/child/flake.nix
+  && !(builtins.tryEval (toString escape.esc)).success;
 true

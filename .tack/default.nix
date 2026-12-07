@@ -1556,7 +1556,10 @@ let
               };
           inside = treePath "${parent.subdir}/${locked.path}/${locked.dir or ""}";
         in
-        if !relative then
+        # a lock from upstream could otherwise read any local file
+        if treePath (locked.dir or "") == null then
+          throw "tack: ${what} has dir '${locked.dir}', which leaves its source"
+        else if !relative then
           {
             sourceInfo = fetchLocked {
               inherit what;

@@ -1,0 +1,6 @@
+{
+  "escape": {
+    "type": "path",
+    "path": "../escape-flake"
+  }
+}
