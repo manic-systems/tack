@@ -1475,7 +1475,14 @@ let
           tackPinsPath = dir + "/.tack/pins.toml";
           hasTack = pathExists tackPinsPath;
           upPins = if hasTack then fromTOML (readFile tackPinsPath) else { };
-          tackInputs = upPins.inputs or { };
+          # its pins by the names its resolver gives them, grouped ones
+          # included and group names not, as long as its resolver can read
+          # them
+          flatPins = tryEval (if isAttrs (upPins.inputs or null) then pinsOf upPins else { });
+          tackInputs = if flatPins.success then flatPins.value else upPins.inputs or { };
+          # a follow onto an upstream's top-level follow replaces that name
+          # alone, not the pin it follows
+          aliased = filter (name: isString (tackInputs.${name}.follows or null)) (attrNames tackOverrides);
           tackOverrides = intersectAttrs tackInputs (followOverridesForSide {
             side = "tack";
             policy = levelFollows;
@@ -1512,10 +1519,18 @@ let
           overrides = effectiveTackOverrides // propagated.override;
           report =
             value:
-            if blocked then
-              trace "tack: ${dir}: not marked recomposable (set [tack] recomposable = true); overrides will not reach upstream" value
-            else
-              value;
+            foldl'
+              (
+                value: name:
+                warn "tack: ${toString dir}: '${name}' is a top-level follow of '${tackInputs.${name}.follows}' there, so following it replaces '${name}' alone; follow '${tackInputs.${name}.follows}' to rewire both" value
+              )
+              (
+                if blocked then
+                  trace "tack: ${dir}: not marked recomposable (set [tack] recomposable = true); overrides will not reach upstream" value
+                else
+                  value
+              )
+              aliased;
         };
 
       # the parts of a path inside a tree, or null where `..` leaves it
@@ -1866,7 +1881,7 @@ let
               in
               # old resolvers return a plain attrset, not a callable functor
               if upstream ? __functor then
-                resolver // { outPath = path; }
+                tackCall.report (resolver // { outPath = path; })
               else if tackCall.direct then
                 trace "tack: ${path}: upstream .tack predates override support; overrides will not reach it" path
               else

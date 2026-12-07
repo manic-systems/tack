@@ -232,4 +232,22 @@ assert
       url = "file:///dev/null";
       narHash = "sha256-d6xi4mKdjkX2JFicDIv5niSzpyI0m/Hnm8GGAIU04kY=";
     };
+# a consumer's rules name an upstream's pins as its resolver does: a grouped
+# pin by its own name, and never the group, which isn't a pin
+assert toString (resolver { resolverDir = ./group-follows; }).up.dep == replacement;
+assert
+  let
+    omitted = resolver { resolverDir = ./group-omit; };
+  in
+  omitted.up.dep == null
+  && omitted.up.plain == null
+  && !(omitted.up ? g)
+  && !(omitted.bygroup ? g)
+  && toString omitted.bygroup.dep == original;
+# a follow onto an upstream's top-level follow replaces that name alone
+assert
+  let
+    up = (resolver { resolverDir = ./alias-follows; }).up;
+  in
+  toString up.alias == replacement && toString up.real == toString ./withdep;
 true

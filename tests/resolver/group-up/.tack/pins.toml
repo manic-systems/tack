@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: EUPL-1.2
+
+# a recomposable upstream with a grouped pin and a plain one
+[tack]
+recomposable = true
+
+[inputs.g.dep]
+type = "fetch"
+url  = "path:../../original"
+
+[inputs.plain]
+type = "fetch"
+url  = "path:../../original"

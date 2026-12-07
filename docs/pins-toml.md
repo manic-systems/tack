@@ -246,6 +246,8 @@ follows = { nixpkgs = "hyprland/flake:nixpkgs", hyprlang = "hyprland/tack:hyprla
 
 tack pins are resolved using their own resolver. if it is marked [recomposable](#tack), it will also use your follows and omits. they're forwarded through at most 64 nested projects, so a nesting cycle whose follows never close stops there with an error.
 
+your follows and omits name its pins by their own names, those inside its [groups](#groups) too; a group's name isn't a pin there. a follow onto one of its [top-level follows](#top-level-follows) replaces that name alone, with a warning, and not the pin it follows: follow that pin to rewire both.
+
 > [!NOTE]
 > a resolver of insufficient version will not offer its pins' inputs.
 
