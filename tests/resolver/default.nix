@@ -269,4 +269,12 @@ assert
   && scoped.p.inputs.x == null
   && toString tacks.up.plain == original
   && toString tacks.other.plain == original;
+# a forced fetch_mode is forwarded to a recomposable fetch pin's resolver, as
+# to a flake pin's; with nothing to forward it's still the path
+assert
+  (resolver {
+    resolverDir = ./fetch-mode;
+    fetch_mode = "build";
+  }).up.policy.fetchMode == "build";
+assert builtins.typeOf (resolver { resolverDir = ./fetch-mode; }).up == "path";
 true

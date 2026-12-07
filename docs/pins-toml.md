@@ -402,6 +402,8 @@ determines when a fetch pin is downloaded.
 
 a default `fetch_mode` can be set under `[tack]`. a pin level `fetch_mode` will override it.
 
+one passed to the resolver (`import ./.tack { fetch_mode = "build"; }`) overrides both, and reaches the pins of every [recomposable](#tack) flake or fetch pin below it. such a fetch pin is then its resolver's pins with the pin's `outPath`, rather than the plain path.
+
 ### signers
 
 names from the `[signers]` table whose keys may sign this pin's commits. every name must exist in `[signers]`.

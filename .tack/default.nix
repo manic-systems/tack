@@ -1880,7 +1880,8 @@ let
             levelFollows = f.level;
             deepFollows = f.deep;
           };
-          forward = tackCall.supportsOverrides && tackCall.needed;
+          # a forced fetch_mode reaches its pins as it does a flake pin's
+          forward = tackCall.supportsOverrides && (tackCall.needed || forcedMode != null);
           resolver = upstreamResolver {
             dir = path;
             inherit tackCall forward;
