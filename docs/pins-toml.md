@@ -251,6 +251,8 @@ tack pins are resolved using their own resolver. if it is marked [recomposable](
 
 values that go through a [top-level follow](#top-level-follows) are walked through to the real pin.
 
+follows that lead back into themselves through other pins' follows (`a` with `x = "b/y"` and `b` with `y = "a/x"`) never resolve, and evaluating one is an error naming the cycle.
+
 ### top-level follows
 
 when `follows` is a string instead of a table, the whole pin is taken from the specified input.

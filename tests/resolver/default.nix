@@ -171,4 +171,13 @@ assert
 assert !(builtins.tryEval (toString (import ./endless-a/.tack).hosts.x)).success;
 # one whose follows close stays well under it
 assert toString (import ./nest-modules/.tack).hosts.modules.hosts.shared == original;
+# pin follows that run through each other throw, naming the cycle, rather
+# than overflowing the stack; a chain through the same pins that ends resolves
+assert
+  let
+    cyclic = resolver { resolverDir = ./cycle-pins; };
+  in
+  !(builtins.tryEval (toString cyclic.p.immediate)).success
+  && !(builtins.tryEval (toString cyclic.r.immediate)).success
+  && toString cyclic.s.immediate == original;
 true

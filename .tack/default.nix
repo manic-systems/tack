@@ -1005,6 +1005,88 @@ let
         else
           walkTarget nodes all_follow.${key};
 
+      # a pin's own follows, but those onto its own input of that name, which
+      # do nothing
+      levelFollowsOf =
+        { name, pin }:
+        let
+          local = pin.follows or { };
+          sameEdge = filter (
+            k:
+            let
+              m = match "(flake|tack):(.*)" k;
+            in
+            flattenTarget [ ] local.${k} == "${name}/${if m == null then k else elemAt m 1}"
+          ) (if isAttrs local then attrNames local else [ ]);
+        in
+        if isAttrs local then removeAttrs local sameEdge else local;
+
+      # the pin follows that a follow onto `pin/key/...` walks next: the key's
+      # own follows on that pin's level, unless a consumer's overrides it
+      nextFollow =
+        target:
+        let
+          path = filter isString (split "/" (flattenTarget [ ] target));
+          pin = head path;
+          step = elemAt path 1;
+          m = match "(flake|tack):(.*)" step;
+          bare = if m == null then step else elemAt m 1;
+          follows = levelFollowsOf {
+            name = pin;
+            pin = declared.${pin};
+          };
+          # a bare step may take either side, so only a bare key surely
+          # rewires it
+          keys = filter (key: isAttrs follows && follows ? ${key}) (
+            [ bare ] ++ (if m == null then [ ] else [ step ])
+          );
+        in
+        if
+          !isString target
+          || length path < 2
+          || !(declared ? ${pin})
+          || keys == [ ]
+          || inheritedFollows ? "flake:${bare}"
+          || inheritedFollows ? "tack:${bare}"
+        then
+          null
+        else
+          {
+            inherit pin;
+            key = head keys;
+            target = follows.${head keys};
+          };
+
+      # pin follows are static strings, so one running back into itself
+      # through other pins' follows (`P.x = "Q/y"`, `Q.y = "P/x"`) is found
+      # here rather than recursing until the stack overflows
+      followCycle =
+        seen: target:
+        let
+          next = nextFollow target;
+          label = "${next.pin}/${next.key}";
+        in
+        if next == null then
+          null
+        else if elem label seen then
+          seen ++ [ label ]
+        else
+          followCycle (seen ++ [ label ]) next.target;
+
+      checkedFollow =
+        {
+          name,
+          key,
+          target,
+        }:
+        let
+          cycle = followCycle [ "${name}/${key}" ] target;
+        in
+        if cycle == null then
+          target
+        else
+          throw "tack: inputs.${name}.follows.${key} never resolves, its follows run into a cycle: ${concatStringsSep " -> " cycle}";
+
       followsFor =
         { name, pin }:
         let
@@ -1014,14 +1096,7 @@ let
           intoSelf = filter (k: substring 0 (stringLength prefix) (ruleTarget k) == prefix) (
             attrNames all_follow
           );
-          local = pin.follows or { };
-          sameEdge = filter (
-            k:
-            let
-              m = match "(flake|tack):(.*)" k;
-            in
-            flattenTarget [ ] local.${k} == prefix + (if m == null then k else elemAt m 1)
-          ) (if isAttrs local then attrNames local else [ ]);
+          local = levelFollowsOf { inherit name pin; };
         in
         {
           level = {
@@ -1034,7 +1109,16 @@ let
               in
               if m == null then key else elemAt m 1
             ) intoSelf;
-            local = if isAttrs local then removeAttrs local sameEdge else local;
+            local =
+              if isAttrs local then
+                mapAttrs (
+                  key: target:
+                  checkedFollow {
+                    inherit name key target;
+                  }
+                ) local
+              else
+                local;
             localLocation = "inputs.${name}.follows";
             excluded = pin.exclude_follow or [ ];
             inherited = inheritedFollows;
