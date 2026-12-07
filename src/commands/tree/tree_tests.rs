@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: EUPL-1.2
 
+use std::fs;
+
 use serde_json::{
     Map,
     Value,
@@ -213,7 +215,7 @@ fn write_flake_lock(dir: &Path, repo: &str) {
     fs::write(dir.join("flake.lock"), lock.to_string()).unwrap();
 }
 
-fn tree_of(input: &pins::Input, raw_lock: &Value, tack_dir: &Path) -> (PinTree, Option<String>) {
+fn tree_of(input: &pins::Input, raw_lock: &Value, tack_dir: &Path) -> (PinTree, Vec<String>) {
     let lock = LockFile::parse(&raw_lock.to_string()).unwrap();
     pin_tree(input, &BTreeMap::new(), &BTreeSet::new(), &lock, tack_dir)
 }
@@ -241,8 +243,36 @@ fn path_pins_show_their_inputs() {
 
     let tack_dir = tmp.path().join(".tack");
     fs::create_dir_all(&tack_dir).unwrap();
-    let (tree, warning) = tree_of(&input, &lock, &tack_dir);
+    let (tree, warnings) = tree_of(&input, &lock, &tack_dir);
 
-    assert_eq!(warning, None);
+    assert!(warnings.is_empty(), "{warnings:?}");
     assert_eq!(urls(&tree.inputs), ["github:o/u"]);
+}
+
+/// a patched pin shows its patched tree's flake.lock, as the resolver
+/// evaluates it, and says so when it can only show the unpatched one
+#[test]
+fn patched_pins_show_their_patched_tree_or_say_why_not() {
+    let tmp = tempfile::tempdir().unwrap();
+    let tack_dir = tmp.path().join(".tack");
+    fs::create_dir_all(&tack_dir).unwrap();
+    write_flake_lock(&tmp.path().join("c"), "unpatched");
+    write_flake_lock(&tmp.path().join("patched"), "patched");
+    let input = pin("[inputs.c]\nurl = \"path:./c\"\npatches = [ \"c.patch\" ]\n");
+    let patched = |path: &Path| {
+        json!({"c": {
+            "type": "path",
+            "path": "../c",
+            "patched": {"path": path, "narHash": "sha256-p", "patches": []},
+        }})
+    };
+
+    let (built, quiet) = tree_of(&input, &patched(&tmp.path().join("patched")), &tack_dir);
+    assert!(quiet.is_empty(), "{quiet:?}");
+    assert_eq!(urls(&built.inputs), ["github:o/patched"]);
+
+    let (unbuilt, warnings) = tree_of(&input, &patched(&tmp.path().join("gone")), &tack_dir);
+    assert_eq!(urls(&unbuilt.inputs), ["github:o/unpatched"]);
+    assert_eq!(warnings.len(), 1);
+    assert!(warnings[0].contains("not in the nix store"), "{warnings:?}");
 }

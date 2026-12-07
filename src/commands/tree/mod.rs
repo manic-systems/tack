@@ -8,11 +8,6 @@ use std::{
         BTreeSet,
         HashSet,
     },
-    fs,
-    io::{
-        self,
-        ErrorKind,
-    },
     path::Path,
 };
 
@@ -23,7 +18,10 @@ use misstep::{
 
 use super::{
     Selection,
-    local,
+    local::{
+        self,
+        PinSource,
+    },
     select,
 };
 use crate::{
@@ -33,7 +31,6 @@ use crate::{
         FlakeInputRef,
         FlakeLock,
         LockFile,
-        LockedNode,
     },
     pins::{
         self,
@@ -70,8 +67,8 @@ pub fn tree(project: &Project, selection: Selection<'_>) -> Result<TreeReport> {
     let mut warnings = Vec::new();
     let pins = trees
         .into_iter()
-        .map(|(pin, warning)| {
-            warnings.extend(warning);
+        .map(|(pin, pin_warnings)| {
+            warnings.extend(pin_warnings);
             pin
         })
         .collect::<Vec<_>>();
@@ -98,7 +95,7 @@ fn pin_tree(
     omit_inputs: &BTreeSet<String>,
     lock: &LockFile,
     tack_dir: &Path,
-) -> (PinTree, Option<String>) {
+) -> (PinTree, Vec<String>) {
     let locked = lock.get(&input.name);
     let mut tree = PinTree {
         name:   input.name.clone(),
@@ -111,88 +108,62 @@ fn pin_tree(
         inputs: Vec::new(),
     };
     let Some(node) = locked else {
-        return (tree, None);
+        return (tree, Vec::new());
     };
     if input.pin_type != PinType::Flake {
-        return (tree, None);
+        return (tree, Vec::new());
     }
     let path = input.dir.as_deref().map_or_else(
         || "flake.lock".to_owned(),
         |subdir| format!("{subdir}/flake.lock"),
     );
-    let parsed = patched_file(lock, &input.name, &path)
-        .and_then(|found| {
-            found.map_or_else(|| locked_file(node, &path, tack_dir), |raw| Ok(Some(raw)))
+    let located = local::locate(input, node, lock, tack_dir);
+    let mut warnings = Vec::new();
+    if let Some(unbuilt) = located.unbuilt {
+        warnings.push(format!(
+            "{}: {unbuilt}, so this shows its unpatched flake.lock",
+            input.name
+        ));
+    }
+    let parsed = match located.source {
+        PinSource::Local(root) => {
+            local::read_in_tree(&root, &path)
+                .with_context(|| format!("read {path} in {}", root.display()))
+                .erase()
+        },
+        PinSource::Locked(locked_node) => fetch::locked_file(locked_node, &path),
+    }
+    .and_then(|raw| {
+        raw.map(|body| {
+            FlakeLock::parse(&body)
+                .with_context(|| format!("parse {path}"))
+                .erase()
         })
-        .and_then(|raw| {
-            raw.map(|body| {
-                FlakeLock::parse(&body)
-                    .with_context(|| format!("parse {path}"))
-                    .erase()
-            })
-            .transpose()
-        });
+        .transpose()
+    });
     let flake_lock = match parsed {
         Ok(Some(flake_lock)) => flake_lock,
-        Ok(None) => return (tree, None),
+        Ok(None) => return (tree, warnings),
         Err(err) => {
-            let warning = format!(
+            warnings.push(format!(
                 "{}: could not read its flake.lock: {}",
                 input.name,
                 fetch::report_line(&err)
-            );
-            return (tree, Some(warning));
+            ));
+            return (tree, warnings);
         },
     };
 
     let wiring = Wiring::for_pin(input, all_follow, omit_inputs);
     let mut walk = Walk::new(&flake_lock, wiring);
     tree.inputs = walk.inputs(flake_lock.root(), 0);
-    let warning = walk.truncated.then(|| {
-        format!(
+    if walk.truncated {
+        warnings.push(format!(
             "{}: flake.lock nests inputs deeper than {MAX_DEPTH} levels, deeper ones are not shown",
             input.name
-        )
-    });
-    (tree, warning)
-}
-
-/// [`None`] when the pin is unpatched or its patched tree is not in this store
-fn patched_file(lock: &LockFile, name: &str, path: &str) -> Result<Option<String>> {
-    let Some(tree) = lock.patched(name).filter(|tree| tree.path.exists()) else {
-        return Ok(None);
-    };
-    // a symlink in the tree is followed only while it stays inside it
-    let read = tree.path.as_path().canonicalize().and_then(|root| {
-        let file = root.join(path).canonicalize()?;
-        if !file.starts_with(&root) {
-            return Err(io::Error::other(format!(
-                "{path} links outside the patched tree"
-            )));
-        }
-        fs::read_to_string(file)
-    });
-    match read {
-        Ok(body) => Ok(Some(body)),
-        Err(err) if err.kind() == ErrorKind::NotFound => Ok(None),
-        Err(err) => {
-            Err(err)
-                .with_context(|| format!("read patched {path}"))
-                .erase()
-        },
+        ));
     }
-}
-
-/// a path pin's file from disk, any other pin's from its locked source
-fn locked_file(node: &LockedNode, path: &str, tack_dir: &Path) -> Result<Option<String>> {
-    local::path_pin_root(node, tack_dir).map_or_else(
-        || fetch::locked_file(node, path),
-        |root| {
-            local::read_in_tree(&root, path)
-                .with_context(|| format!("read {path} in {}", root.display()))
-                .erase()
-        },
-    )
+    (tree, warnings)
 }
 
 /// the resolver applies a pin's own follows on its first level only, and
