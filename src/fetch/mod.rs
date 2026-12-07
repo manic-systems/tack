@@ -27,6 +27,8 @@ pub use auth::drain_fetch_warnings;
 pub use error::{
     FetchError,
     FetchResult,
+    one_line,
+    report_line,
 };
 pub use extra_header::read_git_config_of;
 pub use resolve::{

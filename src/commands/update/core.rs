@@ -236,7 +236,7 @@ fn check_signers(
             })
         },
         Err(err) => {
-            resolution.outcome = UpdateOutcome::Failed(render::printable(&format!("{err:#}")));
+            resolution.outcome = UpdateOutcome::Failed(fetch::report_line(&err));
             resolution.node = None;
             resolution.drift = false;
             SignerMark::Keep
@@ -255,7 +255,7 @@ impl PinResolution {
 
     fn failed(err: &misstep::Report, warning: Option<String>) -> Self {
         Self {
-            outcome: UpdateOutcome::Failed(format!("{err:#}")),
+            outcome: UpdateOutcome::Failed(fetch::report_line(err)),
             node: None,
             upstream: None,
             patched: Settled::Current,
@@ -757,7 +757,8 @@ fn settle_patches(
             } else {
                 String::new()
             };
-            resolution.outcome = UpdateOutcome::Failed(format!("{err:#}{hint}"));
+            resolution.outcome =
+                UpdateOutcome::Failed(format!("{}{hint}", fetch::report_line(&err)));
             resolution.node = None;
         },
     }
@@ -1032,7 +1033,7 @@ fn classify_look(
     }
     let source = match expanded.parse::<Source>() {
         Ok(source) => source,
-        Err(err) => return (LookOutcome::Failed(format!("{err:#}")), None),
+        Err(err) => return (LookOutcome::Failed(fetch::report_line(&err)), None),
     };
     if matches!(source, Source::Path { .. }) {
         return (LookOutcome::Skipped("local path".to_owned()), None);
@@ -1077,7 +1078,7 @@ fn classify_look(
                 log,
             )
         },
-        Err(err) => (LookOutcome::Failed(format!("{err:#}")), None),
+        Err(err) => (LookOutcome::Failed(fetch::report_line(&err)), None),
     }
 }
 
@@ -1129,7 +1130,7 @@ pub(super) fn look(
                     };
                     look_followed(input, followed, &current, verbose, &session)
                 },
-                Err(err) => (LookOutcome::Failed(format!("{err:#}")), None, None),
+                Err(err) => (LookOutcome::Failed(fetch::report_line(&err)), None, None),
             };
         let mut warnings = Vec::from_iter(localized.warning);
         let pulls = match (lock.get(&input.name), lock.patched(&input.name)) {

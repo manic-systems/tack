@@ -126,7 +126,10 @@ pub fn add(project: &Project, args: &AddArgs) -> Result<()> {
             }
         },
         Err(err) => {
-            println!("added {name} to pins.toml, but locking failed: {err:#}");
+            println!(
+                "added {name} to pins.toml, but locking failed: {}",
+                fetch::report_line(&err)
+            );
             println!("  fix the url and run `tack update {name}`");
         },
     }

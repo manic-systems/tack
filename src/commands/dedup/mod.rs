@@ -42,6 +42,7 @@ use self::{
 };
 use crate::{
     dispatcher,
+    fetch::report_line,
     lock::{
         LockFile,
         LockedNode,
@@ -351,7 +352,7 @@ impl RouteState {
                 },
                 Err(err) => {
                     self.failed.insert(key);
-                    self.errors.push((path, format!("{err:#}")));
+                    self.errors.push((path, report_line(&err)));
                 },
             }
         }

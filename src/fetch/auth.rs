@@ -31,7 +31,9 @@ use ureq::http::Uri;
 use super::error::{
     FetchError,
     FetchResult,
+    one_line,
 };
+use crate::render::printable;
 
 pub(super) fn token_for_host(host: &str) -> Option<&'static str> {
     let env_token = match host {
@@ -446,7 +448,11 @@ pub fn drain_fetch_warnings() -> Vec<String> {
     let mut guard = fetch_warnings()
         .lock()
         .unwrap_or_else(PoisonError::into_inner);
-    mem::take(&mut *guard).into_iter().collect()
+    // a warning may carry nix's or a remote's text, and a url's password
+    mem::take(&mut *guard)
+        .into_iter()
+        .map(|warning| printable(&one_line(&warning)))
+        .collect()
 }
 
 pub(super) fn record_token_hint(host: &str) {

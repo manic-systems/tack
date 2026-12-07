@@ -54,6 +54,7 @@ use super::{
         record_token_hint,
         token_for_host,
     },
+    error::report_line,
     forge,
     git,
     github,
@@ -190,7 +191,8 @@ impl FetchedPin {
         }
         if let Err(err) = StorePath::add_source(&tree.root) {
             record_fetch_warning(format!(
-                "could not add {name} to the nix store, the build will download it again: {err:#}"
+                "could not add {name} to the nix store, the build will download it again: {}",
+                report_line(&err)
             ));
         }
     }
@@ -304,7 +306,8 @@ pub fn commit_times(source: &Source, revs: &[&str]) -> Option<Vec<i64>> {
     times
         .inspect_err(|err| {
             record_fetch_warning(format!(
-                "can't date the tags that tie on version, ranking them by name: {err:#}"
+                "can't date the tags that tie on version, ranking them by name: {}",
+                report_line(err)
             ));
         })
         .ok()
@@ -371,7 +374,7 @@ pub fn fetch_fixed_pin(name: &str, url: &str, unpack: Option<Unpack>) -> Result<
     // adding the file under that name fills its output and nix skips the
     // download, until a gc collects the unrooted path
     let stored = staged
-        .and_then(|(_dir, file, _)| StorePath::add_flat(&file).map_err(|err| format!("{err:#}")));
+        .and_then(|(_dir, file, _)| StorePath::add_flat(&file).map_err(|err| report_line(&err)));
     if let Err(err) = stored {
         record_fetch_warning(format!(
             "could not add {name} to the nix store, the build will download it again: {err}"
@@ -780,7 +783,8 @@ pub(super) fn fetch_by_nix(attrs: &TreeAttrs<'_>, what: &str) -> Option<NixTree>
     nix::fetch_tree(attrs)
         .inspect_err(|err| {
             record_fetch_warning(format!(
-                "nix could not fetch {what}, so `nix build` will likely fail on it too: {err:#}"
+                "nix could not fetch {what}, so `nix build` will likely fail on it too: {}",
+                report_line(err)
             ));
         })
         .ok()

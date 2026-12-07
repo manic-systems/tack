@@ -129,7 +129,11 @@ fn pin_tree(
         Ok(Some(flake_lock)) => flake_lock,
         Ok(None) => return (tree, None),
         Err(err) => {
-            let warning = format!("{}: could not read its flake.lock: {err:#}", input.name);
+            let warning = format!(
+                "{}: could not read its flake.lock: {}",
+                input.name,
+                fetch::report_line(&err)
+            );
             return (tree, Some(warning));
         },
     };
