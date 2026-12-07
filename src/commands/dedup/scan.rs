@@ -5,7 +5,6 @@ use std::{
         BTreeMap,
         BTreeSet,
     },
-    fs,
     path::{
         Path,
         PathBuf,
@@ -15,7 +14,10 @@ use std::{
 use misstep::Result;
 
 use super::{
-    super::tolerate,
+    super::{
+        local,
+        tolerate,
+    },
     TargetPin,
     model::{
         Entry,
@@ -84,6 +86,8 @@ pub(super) struct ScanTarget {
     pub path:       Vec<String>,
     pub source:     SourceRef,
     pub submodules: bool,
+    /// the directory of `source` the pin's flake and `.tack` sit in
+    pub dir:        Option<String>,
     /// how the pin is consumed: a fetch drill-in always receives policy, a
     /// flake pin only under the publishing contract (recomposable upstream)
     pub pin_type:   PinType,
@@ -413,18 +417,18 @@ fn child_path(path: &[String], name: &str) -> Vec<String> {
 impl ScanTarget {
     pub(super) fn key(&self) -> String {
         let source = self.source.key();
-        SourceRef::tagged_key("scan", &[
-            source.as_str(),
-            if self.submodules { "1" } else { "0" },
-        ])
+        let mut parts = vec![source.as_str(), if self.submodules { "1" } else { "0" }];
+        parts.extend(self.dir.as_deref());
+        SourceRef::tagged_key("scan", &parts)
     }
 
     pub(super) fn load_documents(&self) -> Result<LoadedDocuments> {
         let mut probe_diagnostics = Vec::new();
+        let dir = self.dir.as_deref();
         if let SourceRef::Locked(ref node) = self.source {
-            let probe = RawProbe::documents(node, &self.path);
+            let probe = RawProbe::documents(node, &self.path, dir);
             probe_diagnostics.extend(probe.diagnostics);
-            if let Some(documents) = probe.documents.or_else(|| ScanDocuments::sparse(node)) {
+            if let Some(documents) = probe.documents.or_else(|| ScanDocuments::sparse(node, dir)) {
                 return Ok(LoadedDocuments {
                     documents,
                     diagnostics: probe_diagnostics,
@@ -442,7 +446,7 @@ impl ScanTarget {
         let tmp = tempfile::tempdir()?;
         let root = self.fetch_tree(tmp.path())?;
         Ok(LoadedDocuments {
-            documents:   ScanDocuments::from_tree(&root),
+            documents:   ScanDocuments::from_tree(&root, dir),
             diagnostics: probe_diagnostics,
         })
     }
@@ -524,22 +528,32 @@ impl RawProbeOutcome {
     }
 }
 
+/// `file` of the flake in `dir` of a tree
+fn in_dir(dir: Option<&str>, file: ScanFile) -> String {
+    dir.map_or_else(
+        || file.as_path().to_owned(),
+        |subdir| format!("{subdir}/{}", file.as_path()),
+    )
+}
+
 struct RawProbe<'a> {
     forge: Forge,
     rev:   &'a str,
+    dir:   Option<&'a str>,
 }
 
 impl<'a> RawProbe<'a> {
-    fn from_locked(node: &'a LockedNode) -> Option<Self> {
+    fn from_locked(node: &'a LockedNode, dir: Option<&'a str>) -> Option<Self> {
         Some(Self {
             forge: Forge::from_locked(node)?,
-            rev:   node.forge_rev()?,
+            rev: node.forge_rev()?,
+            dir,
         })
     }
 
     /// non-authoritative misses fall back to clone scanning
-    fn documents(node: &'a LockedNode, path: &[String]) -> RawProbeOutcome {
-        let Some(probe) = Self::from_locked(node) else {
+    fn documents(node: &'a LockedNode, path: &[String], dir: Option<&'a str>) -> RawProbeOutcome {
+        let Some(probe) = Self::from_locked(node, dir) else {
             return RawProbeOutcome::empty();
         };
         probe.probe_documents(path)
@@ -588,7 +602,7 @@ impl<'a> RawProbe<'a> {
     }
 
     fn fetch(&self, file: ScanFile) -> Result<String, FetchError> {
-        fetch::forge_raw_file(&self.forge, self.rev, file.as_path())
+        fetch::forge_raw_file(&self.forge, self.rev, &in_dir(self.dir, file))
     }
 }
 
@@ -601,12 +615,13 @@ impl ScanDocuments {
         }
     }
 
-    fn sparse(node: &LockedNode) -> Option<Self> {
+    fn sparse(node: &LockedNode, dir: Option<&str>) -> Option<Self> {
         let files = [ScanFile::FlakeLock, ScanFile::TackPins, ScanFile::TackLock];
-        let paths = files.map(ScanFile::as_path);
-        let mut contents = fetch::fetch_locked_scan_files(node, &paths)
-            .ok()??
-            .into_iter();
+        let paths = files.map(|file| in_dir(dir, file));
+        let mut contents =
+            fetch::fetch_locked_scan_files(node, &paths.each_ref().map(String::as_str))
+                .ok()??
+                .into_iter();
         Some(Self {
             flake_lock: contents.next()?,
             tack_pins:  contents.next()?,
@@ -614,21 +629,14 @@ impl ScanDocuments {
         })
     }
 
-    fn from_tree(root: &Path) -> Self {
-        let Ok(tree_root) = root.canonicalize() else {
-            return Self::empty();
-        };
-        let read = |file: &str| {
-            let path = tree_root.join(file).canonicalize().ok()?;
-            if !path.starts_with(&tree_root) {
-                return None;
-            }
-            fs::read_to_string(path).ok()
-        };
+    /// the files of the flake in `dir` of the tree at `root`, none from
+    /// outside the tree
+    fn from_tree(root: &Path, dir: Option<&str>) -> Self {
+        let read = |file| local::read_in_tree(root, &in_dir(dir, file)).ok().flatten();
         Self {
-            flake_lock: read("flake.lock"),
-            tack_pins:  read(".tack/pins.toml"),
-            tack_lock:  read(".tack/pins.lock.json"),
+            flake_lock: read(ScanFile::FlakeLock),
+            tack_pins:  read(ScanFile::TackPins),
+            tack_lock:  read(ScanFile::TackLock),
         }
     }
 
@@ -937,6 +945,8 @@ impl ScanDocuments {
                     lm:            node.last_modified(),
                     source:        Some(SourceRef::Locked(node.clone())),
                     submodules:    false,
+                    // the resolver's autoPin evaluates the source's top
+                    dir:           None,
                     pin_type:      PinType::Flake,
                     omit:          context.omit.descend(
                         context.doc_omit,
@@ -1018,6 +1028,7 @@ impl ScanDocuments {
             path: next,
             source,
             submodules: input.submodules,
+            dir: input.dir.clone(),
             pin_type: input.pin_type,
             omit,
             follow,

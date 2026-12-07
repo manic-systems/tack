@@ -102,6 +102,8 @@ struct TargetPin {
     /// [`None`] for a pin with no lock entry, which dedup never fetches
     source:        Option<SourceRef>,
     submodules:    bool,
+    /// the directory of the source its flake and `.tack` sit in
+    dir:           Option<String>,
     pin_type:      PinType,
     omit:          OmitPolicy,
     follow:        FollowPolicy,
@@ -133,6 +135,7 @@ impl TargetPin {
             lm: node.and_then(LockedNode::last_modified),
             source: node.cloned().map(SourceRef::Locked),
             submodules: input.submodules,
+            dir: input.dir.clone(),
             pin_type: input.pin_type,
             omit,
             follow,
@@ -177,6 +180,8 @@ fn target_registry(
             lm:            node.last_modified(),
             source:        Some(SourceRef::Locked(node.clone())),
             submodules:    false,
+            // the resolver's autoPin evaluates the source's top
+            dir:           None,
             pin_type:      PinType::Flake,
             omit:          OmitPolicy::synthetic(omit_inputs),
             follow:        FollowPolicy::synthetic(all_follow, name),
@@ -252,6 +257,7 @@ fn queue_followed(
             path:       follow_target.path.clone(),
             source:     source.clone(),
             submodules: follow_target.submodules,
+            dir:        follow_target.dir.clone(),
             pin_type:   follow_target.pin_type,
             omit:       follow_target.omit.clone(),
             follow:     follow_target.follow.clone(),
@@ -507,6 +513,7 @@ fn dedup_report_inner(project: &Project, emit_diagnostics: bool) -> Result<Dedup
                 path:       vec![input.name.clone()],
                 source:     SourceRef::Locked(node.clone()),
                 submodules: input.submodules,
+                dir:        input.dir.clone(),
                 pin_type:   input.pin_type,
                 omit:       OmitPolicy::for_input(&omit_inputs, input),
                 follow:     FollowPolicy::for_input(&scan_follow, input),

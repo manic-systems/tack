@@ -1,10 +1,18 @@
 // SPDX-License-Identifier: EUPL-1.2
 
+use std::{
+    collections::BTreeSet,
+    fs,
+    path::Path,
+};
+
 use super::{
     FollowPolicy,
     InputDecision,
     OmitPolicy,
     ScanDocuments,
+    ScanTarget,
+    SourceRef,
     decide_input,
 };
 use crate::pins::{
@@ -288,4 +296,77 @@ fn input_followed_into_survives_omit() {
         decide_input(&omit, &follow, Side::Flake, "x", true),
         InputDecision::Traverse
     ));
+}
+
+fn write(root: &Path, file: &str, body: &str) {
+    let path = root.join(file);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, body).unwrap();
+}
+
+/// a flake.lock whose one input `u` locks `github:o/u` at `rev`
+fn flake_lock_at(rev: &str) -> String {
+    format!(
+        r#"{{"root":"root","nodes":{{"root":{{"inputs":{{"u":"u"}}}},"u":{{"locked":{{"type":"github","owner":"o","repo":"u","rev":"{rev}"}}}}}}}}"#
+    )
+}
+
+fn revs(result: &super::ScanResult) -> Vec<String> {
+    result
+        .findings
+        .iter()
+        .filter_map(|finding| Some(finding.entry.identity.as_ref()?.value.clone()))
+        .collect()
+}
+
+/// as the resolver does, a pin with a `dir` reads the flake.lock and `.tack`
+/// in that directory, not the source's top
+#[test]
+fn a_pin_in_a_directory_scans_that_flake() {
+    let tmp = tempfile::tempdir().unwrap();
+    write(tmp.path(), "flake.lock", &flake_lock_at("top"));
+    write(
+        tmp.path(),
+        ".tack/pins.toml",
+        "[inputs.top]\nurl = \"github:o/t\"\n",
+    );
+    write(tmp.path(), "sub/flake.lock", &flake_lock_at("sub"));
+    write(
+        tmp.path(),
+        "sub/.tack/pins.toml",
+        "[inputs.sub]\nurl = \"github:o/s\"\n",
+    );
+    let (omit, follow) = policies("[inputs.e]\nurl = \"github:o/e\"\n", &[], &[]);
+
+    let result = ScanDocuments::from_tree(tmp.path(), Some("sub")).scan(
+        &["e".to_owned()],
+        &omit,
+        &follow,
+        PinType::Flake,
+    );
+
+    assert_eq!(revs(&result), ["sub"]);
+    let names = result
+        .findings
+        .iter()
+        .map(|finding| finding.entry.name.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(names, ["u", "sub"]);
+}
+
+#[test]
+fn scans_of_two_directories_of_a_source_are_cached_apart() {
+    let target = |dir: Option<&str>| {
+        ScanTarget {
+            path:       vec!["e".to_owned()],
+            source:     SourceRef::Url("github:o/e".to_owned()),
+            submodules: false,
+            dir:        dir.map(str::to_owned),
+            pin_type:   PinType::Flake,
+            omit:       OmitPolicy::default(),
+            follow:     FollowPolicy::default(),
+            ancestors:  BTreeSet::new(),
+        }
+    };
+    assert_ne!(target(None).key(), target(Some("sub")).key());
 }
