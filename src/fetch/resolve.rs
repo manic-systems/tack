@@ -227,6 +227,14 @@ impl FetchedPin {
         self.tree.take()
     }
 
+    pub const fn tree(&self) -> Option<&FetchedTree> {
+        self.tree.as_ref()
+    }
+
+    pub const fn node(&self) -> &LockedNode {
+        &self.node
+    }
+
     pub fn into_parts(self) -> (LockedNode, FetchIdentity) {
         (self.node, self.identity)
     }

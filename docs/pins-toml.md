@@ -225,6 +225,8 @@ a subdirectory of the source to use as the root. for a flake pin, this should be
 
 `true` fetches git submodules. github and gitlab pins with `submodules = true` are fetched over git instead of tarballed.
 
+a flake pin whose `flake.nix` sets `inputs.self.submodules = true` is locked with its submodules, as nix fetches it, without `submodules = true` here.
+
 ### follows
 
 point this pin's own inputs at your pins (or their inputs) instead of letting it fetch its own copies.

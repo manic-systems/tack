@@ -98,16 +98,13 @@ pub fn add(project: &Project, args: &AddArgs) -> Result<()> {
         eprintln!("tack: {warning}");
     }
     let fetched = tag::follow(name, follow.as_ref(), &localized.url).and_then(|followed| {
-        update::fetch_input(
-            name,
-            pin_type,
-            unpack,
+        let fetch_as = update::FetchAs {
             submodules,
-            false,
-            &followed.url,
-            dir.as_deref(),
-        )
-        .map(|pin| (pin, followed.tag))
+            patched: false,
+            dir: dir.as_deref(),
+        };
+        update::fetch_input(name, pin_type, unpack, fetch_as, &followed.url)
+            .map(|pin| (pin, followed.tag))
     });
     // pins.toml is saved only with the lock entry, so a pin that can't be
     // locked isn't kept

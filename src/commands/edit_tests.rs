@@ -3,6 +3,8 @@
 use std::{
     collections::BTreeMap,
     fs,
+    path::Path,
+    process::Command,
 };
 
 use super::{
@@ -113,4 +115,90 @@ fn an_added_file_is_locked_as_nix_locks_it() {
     });
     let inputs = project.load_pins().unwrap().inputs().unwrap();
     assert_eq!(inputs[0].url, "file:///dev/null");
+}
+
+/// a flake that sets `inputs.self.submodules = true` is locked with its
+/// submodules, as nix fetches it, though the pin doesn't ask for them; one
+/// that doesn't is locked without
+#[test]
+fn a_flake_wanting_its_submodules_is_locked_with_them() {
+    if !nix_or_skip() || !git_or_skip() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path().canonicalize().unwrap();
+    let sub = base.join("sub");
+    fs::create_dir_all(&sub).unwrap();
+    git(&sub, &["init", "-q", "-b", "main"]);
+    fs::write(sub.join("file"), "in the submodule\n").unwrap();
+    git(&sub, &["add", "-A"]);
+    git(&sub, &["commit", "-qm", "init"]);
+    let project = Project::at(base.join("proj/.tack"));
+    fs::create_dir_all(project.dir()).unwrap();
+    fs::write(project.pins_path(), "").unwrap();
+    fs::write(project.lock_path(), "{}\n").unwrap();
+
+    for (name, inputs, wanted) in [
+        ("wants", "inputs.self.submodules = true;", true),
+        ("plain", "inputs = { };", false),
+    ] {
+        let up = base.join(name);
+        fs::create_dir_all(&up).unwrap();
+        git(&up, &["init", "-q", "-b", "main"]);
+        git(&up, &[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "-q",
+            "add",
+            sub.to_str().unwrap(),
+            "sub",
+        ]);
+        fs::write(
+            up.join("flake.nix"),
+            format!("{{\n  {inputs}\n  outputs = _: {{ }};\n}}\n"),
+        )
+        .unwrap();
+        git(&up, &["add", "-A"]);
+        git(&up, &["commit", "-qm", "init"]);
+
+        let url = format!("git+file://{}", up.display());
+        add(&project, &add_args(name, &url)).unwrap();
+        let lock = project.load_lock().unwrap();
+        let node = lock.get(name);
+        assert!(
+            matches!(node, Some(&LockedNode::Git { submodules, .. }) if submodules == wanted),
+            "{name}: {node:?}"
+        );
+    }
+    let inputs = project.load_pins().unwrap().inputs().unwrap();
+    assert!(inputs.iter().all(|input| !input.submodules));
+}
+
+/// whether git runs here, for a test that makes its fixtures with it
+fn git_or_skip() -> bool {
+    let found = Command::new("git")
+        .arg("--version")
+        .output()
+        .is_ok_and(|out| out.status.success());
+    if !found {
+        eprintln!("skipping: git isn't on PATH");
+    }
+    found
+}
+
+/// git in `dir`, kept from the user's and the system's git config
+fn git(dir: &Path, args: &[&str]) {
+    let status = Command::new("git")
+        .current_dir(dir)
+        .args(args)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_AUTHOR_NAME", "t")
+        .env("GIT_AUTHOR_EMAIL", "t@t")
+        .env("GIT_COMMITTER_NAME", "t")
+        .env("GIT_COMMITTER_EMAIL", "t@t")
+        .status()
+        .unwrap();
+    assert!(status.success(), "git {args:?}");
 }
