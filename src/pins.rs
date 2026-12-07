@@ -292,6 +292,9 @@ impl Input {
         let omit_inputs = name_set("omit_inputs")?;
         let keep_inputs = name_set("keep_inputs")?;
         let dir = str_field("dir")?;
+        if let Some(subdir) = dir {
+            check_dir(name, subdir)?;
+        }
         let signers = string_array(&context, "signers", get("signers"))?
             .into_iter()
             .map(str::parse::<SignerName>)
@@ -338,6 +341,18 @@ impl Input {
             frozen: frozen_field(name, entry.get("frozen"))?,
         })
     }
+}
+
+/// a `dir` stays inside its source, as nix keeps it: one that is absolute
+/// or climbs out with `..` would read another repo's files through the
+/// forge, with the user's token
+fn check_dir(name: &str, dir: &str) -> Result<()> {
+    if dir.starts_with('/') || dir.split('/').any(|part| part == "..") {
+        user_bail!(
+            "input '{name}': dir '{dir}' must stay inside the source, without a leading / or .."
+        );
+    }
+    Ok(())
 }
 
 fn type_field(

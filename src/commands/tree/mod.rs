@@ -9,7 +9,10 @@ use std::{
         HashSet,
     },
     fs,
-    io::ErrorKind,
+    io::{
+        self,
+        ErrorKind,
+    },
 };
 
 use misstep::{
@@ -155,7 +158,17 @@ fn patched_file(lock: &LockFile, name: &str, path: &str) -> Result<Option<String
     let Some(tree) = lock.patched(name).filter(|tree| tree.path.exists()) else {
         return Ok(None);
     };
-    match fs::read_to_string(tree.path.as_path().join(path)) {
+    // a symlink in the tree is followed only while it stays inside it
+    let read = tree.path.as_path().canonicalize().and_then(|root| {
+        let file = root.join(path).canonicalize()?;
+        if !file.starts_with(&root) {
+            return Err(io::Error::other(format!(
+                "{path} links outside the patched tree"
+            )));
+        }
+        fs::read_to_string(file)
+    });
+    match read {
         Ok(body) => Ok(Some(body)),
         Err(err) if err.kind() == ErrorKind::NotFound => Ok(None),
         Err(err) => {
