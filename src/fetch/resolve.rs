@@ -1111,8 +1111,14 @@ fn read_locked_file(node: &LockedNode, path: &str, full_tree: bool) -> Result<Op
     if let (Some(forge), Some(rev)) = (Forge::from_locked(node), node.forge_rev()) {
         match forge_raw_file(&forge, rev, path) {
             Ok(raw) => return Ok(Some(raw)),
-            Err(FetchError::NotFound { .. }) if !forge_miss_untrusted(&forge) => return Ok(None),
-            Err(FetchError::NotFound { .. }) => anonymous_miss = Some(forge),
+            // a repo that reads at this rev hides nothing, so its miss is
+            // real. One where nothing reads may be private, gone, or a forge
+            // whose raw files don't answer, so git asks the repo itself,
+            // which settles it either way, or fails saying why
+            Err(FetchError::NotFound { .. }) if repo_reads(&forge, rev, path) => return Ok(None),
+            Err(FetchError::NotFound { .. }) if forge_miss_untrusted(&forge) => {
+                anonymous_miss = Some(forge);
+            },
             // ssh remotes and private repos have no raw file url that answers
             Err(_) => {},
         }
@@ -1126,6 +1132,19 @@ fn read_locked_file(node: &LockedNode, path: &str, full_tree: bool) -> Result<Op
         Some(forge) => found.with_context(|| private_repo_hint(forge.base())),
         None => found,
     }
+}
+
+/// whether a file most repos have, the `flake.nix` beside `path` or the
+/// README, reads raw at `rev`, so a miss of `path` there is believed
+fn repo_reads(forge: &Forge, rev: &str, path: &str) -> bool {
+    let dir = path
+        .split_once(".tack/")
+        .map_or_else(|| path.trim_end_matches("flake.lock"), |(dir, _)| dir);
+    let beside = format!("{dir}flake.nix");
+    [beside.as_str(), "README.md"]
+        .into_iter()
+        .filter(|&canary| canary != path)
+        .any(|canary| forge_raw_file(forge, rev, canary).is_ok())
 }
 
 pub fn private_repo_hint(base: &str) -> String {

@@ -52,21 +52,31 @@ pub(super) fn authorization_of(request: &str) -> Option<&str> {
 /// `http://localhost:<port>`, a host no other test shares, as credentials
 /// are kept per host
 pub(super) fn login_wall() -> String {
+    answering(|_| None)
+}
+
+/// a server on loopback that answers each request with the status line and
+/// body `respond` gives for its head, or a 401 that asks for a login; its
+/// base url, `http://localhost:<port>`
+pub(super) fn answering(
+    respond: impl Fn(&str) -> Option<(&'static str, String)> + Send + 'static,
+) -> String {
     let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
     let port = listener.local_addr().unwrap().port();
     thread::spawn(move || {
         for mut stream in listener.incoming().flatten() {
-            if read_request(&mut stream).is_some() {
-                let head = "401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"x\"";
-                drop(
-                    stream.write_all(
-                        format!(
-                            "HTTP/1.1 {head}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-                        )
-                        .as_bytes(),
-                    ),
-                );
-            }
+            let Some(request) = read_request(&mut stream) else {
+                continue;
+            };
+            let (head, body) = respond(&request).unwrap_or((
+                "401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"x\"",
+                String::new(),
+            ));
+            let response = format!(
+                "HTTP/1.1 {head}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            drop(stream.write_all(response.as_bytes()));
         }
     });
     format!("http://localhost:{port}")

@@ -7,8 +7,13 @@ use super::{
     fetch_pin,
     git,
     git_pin_from_checkout,
+    locked_file,
 };
 use crate::{
+    fetch::{
+        report_line,
+        test_server::answering,
+    },
     lock::LockedNode,
     source::Source,
 };
@@ -83,4 +88,49 @@ fn gitlab_git_url_checkout_stays_generic_git_lock() {
         identity,
         FetchIdentity::Rev("abc1230000000000000000000000000000000000".to_owned())
     );
+}
+
+fn git_node_at(url: &str) -> LockedNode {
+    node(json!({
+        "type": "git",
+        "url": url,
+        "rev": "1111111111111111111111111111111111111111",
+        "narHash": "sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+    }))
+}
+
+/// a raw-file 404 from a forge where nothing of the repo reads is no proof
+/// the file is missing: the repo may be private, so git asks it, and here
+/// it wants a login and says so, rather than the pin showing no inputs
+#[test]
+fn a_raw_miss_from_a_repo_nothing_reads_is_left_to_git() {
+    let base = answering(|request| {
+        request
+            .contains("/raw/commit/")
+            .then(|| ("404 Not Found", String::new()))
+    });
+    let err = locked_file(&git_node_at(&format!("{base}/repo.git")), "flake.lock").unwrap_err();
+    let line = report_line(&err);
+    assert!(
+        line.contains("authentication required for localhost"),
+        "{line}"
+    );
+}
+
+/// a raw-file 404 is believed when the flake.nix beside it reads at the
+/// same rev
+#[test]
+fn a_raw_miss_beside_a_file_that_reads_is_believed() {
+    let base = answering(|request| {
+        let path = request.split_whitespace().nth(1)?;
+        path.contains("/raw/commit/").then(|| {
+            if path.ends_with("/flake.nix") {
+                ("200 OK", "{ outputs = _: { }; }".to_owned())
+            } else {
+                ("404 Not Found", String::new())
+            }
+        })
+    });
+    let found = locked_file(&git_node_at(&format!("{base}/repo.git")), "flake.lock");
+    assert_eq!(found.unwrap(), None);
 }
