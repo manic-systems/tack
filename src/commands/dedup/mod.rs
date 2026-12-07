@@ -30,7 +30,10 @@ use self::{
         Entry,
         Identity,
     },
-    reporting::build_report,
+    reporting::{
+        TakenNames,
+        build_report,
+    },
     scan::{
         FollowPolicy,
         FollowedInput,
@@ -617,5 +620,35 @@ fn dedup_report_inner(project: &Project, emit_diagnostics: bool) -> Result<Dedup
             );
         }
     }
-    Ok(build_report(&groups, &all_follow, &compares))
+    let taken = taken_names(&doc, &inputs, &lock, &shorturls, &all_follow)?;
+    Ok(build_report(&groups, &all_follow, &taken, &compares))
+}
+
+/// the names a row onto another source mustn't take: the pins, the
+/// top-level follows, which may lead anywhere, and the locked auto pins
+fn taken_names(
+    doc: &pins::PinsDoc,
+    inputs: &[pins::Input],
+    lock: &LockFile,
+    shorturls: &ShortUrls<'_>,
+    all_follow: &BTreeMap<String, String>,
+) -> Result<TakenNames> {
+    let mut taken = doc
+        .top_follows()?
+        .keys()
+        .map(|name| (name.clone(), None))
+        .collect::<TakenNames>();
+    for target in all_follow.values() {
+        if let Some(node) = lock.get(target) {
+            taken.insert(target.clone(), SourceId::from_locked(node));
+        }
+    }
+    for input in inputs {
+        let held = lock
+            .get(&input.name)
+            .and_then(SourceId::from_locked)
+            .or_else(|| SourceId::from_url(&shorturls.expand(&input.url).ok()?));
+        taken.insert(input.name.clone(), held);
+    }
+    Ok(taken)
 }

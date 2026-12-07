@@ -36,7 +36,7 @@ fn entry(path: &[&str], name: &str, rev: &str, dir: Option<&str>) -> Entry {
 
 fn suggestions(entries: Vec<Entry>) -> FollowSuggestions {
     let groups = BTreeMap::from([(SourceId::github("o", "u"), entries)]);
-    build_report(&groups, &BTreeMap::new(), &HashMap::new()).follows
+    build_report(&groups, &BTreeMap::new(), &BTreeMap::new(), &HashMap::new()).follows
 }
 
 fn expected(kind: FollowKind, rows: &[(&str, &str)]) -> FollowSuggestions {
@@ -75,4 +75,65 @@ fn a_flake_in_a_directory_follows_only_its_own_directory() {
         entry(&["b"], "u", "3", Some("sub2")),
     ]);
     assert_eq!(shared_name, FollowSuggestions::default());
+}
+
+fn auto_rows(
+    groups: Vec<(SourceId, Vec<Entry>)>,
+    taken: &[(&str, Option<SourceId>)],
+) -> FollowSuggestions {
+    let by_source = groups.into_iter().collect::<BTreeMap<_, _>>();
+    let held = taken
+        .iter()
+        .map(|&(name, ref source)| (name.to_owned(), source.clone()))
+        .collect();
+    build_report(&by_source, &BTreeMap::new(), &held, &HashMap::new()).follows
+}
+
+fn copies_named(name: &str) -> Vec<Entry> {
+    vec![
+        entry(&["a"], name, "1", None),
+        entry(&["b"], name, "2", None),
+    ]
+}
+
+/// an auto pin is never suggested onto a name a pin or a top-level follow
+/// of another source holds, which would rewire its followers onto that
+/// source, nor onto the name another group's auto pin takes
+#[test]
+fn auto_pins_take_no_name_another_source_holds() {
+    let ours = SourceId::github("o", "u");
+    let other = Some(SourceId::github("x", "u"));
+
+    let held_by_pin = auto_rows(vec![(ours.clone(), copies_named("utils"))], &[(
+        "u",
+        other.clone(),
+    )]);
+    assert_eq!(held_by_pin, expected(FollowKind::Auto, &[("utils", "o-u")]));
+
+    let held_by_follow = auto_rows(vec![(ours.clone(), copies_named("utils"))], &[
+        ("u", None),
+        ("o-u", other),
+    ]);
+    assert_eq!(
+        held_by_follow,
+        expected(FollowKind::Auto, &[("utils", "u-2")])
+    );
+
+    let same_source = auto_rows(vec![(ours.clone(), copies_named("utils"))], &[(
+        "u",
+        Some(ours.clone()),
+    )]);
+    assert_eq!(same_source, expected(FollowKind::Auto, &[("utils", "u")]));
+
+    let two_groups = auto_rows(
+        vec![
+            (ours, copies_named("utils")),
+            (SourceId::github("p", "u"), copies_named("p-utils")),
+        ],
+        &[],
+    );
+    assert_eq!(
+        two_groups,
+        expected(FollowKind::Auto, &[("utils", "u"), ("p-utils", "p-u")])
+    );
 }

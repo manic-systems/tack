@@ -43,13 +43,20 @@ fn group_sources_by_rev(entries: &[Entry]) -> SourcesByRev<'_> {
     by_rev
 }
 
+/// the names a project's pins and top-level follows hold, each with the
+/// source it holds, [`None`] where that can't be told
+pub(super) type TakenNames = BTreeMap<String, Option<SourceId>>;
+
 pub(super) fn build_report(
     groups: &BTreeMap<SourceId, Vec<Entry>>,
     all_follow: &BTreeMap<String, String>,
+    taken: &TakenNames,
     compares: &HashMap<SourceId, HashMap<String, CompareStatus>>,
 ) -> DedupReport {
     let mut follows = FollowSuggestions::default();
     let mut report_groups = Vec::<DedupGroup>::new();
+    // an auto pin suggested for one group takes its name from the others
+    let mut claimed = taken.clone();
 
     for (id, entries) in groups {
         if !group_diverges(entries) {
@@ -79,7 +86,7 @@ pub(super) fn build_report(
             })
             .collect::<Vec<_>>();
 
-        suggest_follows(id, entries, all_follow, &mut follows);
+        suggest_follows(id, entries, all_follow, &mut claimed, &mut follows);
 
         report_groups.push(DedupGroup {
             id: id.to_string(),
@@ -99,6 +106,7 @@ fn suggest_follows(
     id: &SourceId,
     entries: &[Entry],
     all_follow: &BTreeMap<String, String>,
+    taken: &mut TakenNames,
     follows: &mut FollowSuggestions,
 ) {
     let (tops, copies) = entries
@@ -124,7 +132,11 @@ fn suggest_follows(
             .filter(|&(_, dir)| dir.is_none())
             .map(|(name, _)| name.to_owned())
             .collect::<BTreeSet<String>>();
-        let canonical = pick_name(id, &aliases);
+        if aliases.iter().all(|alias| all_follow.contains_key(alias)) {
+            return;
+        }
+        let canonical = free_name(id, pick_name(id, &aliases), taken);
+        taken.insert(canonical.clone(), Some(id.clone()));
         for alias in &aliases {
             if !all_follow.contains_key(alias) {
                 follows.suggest(FollowKind::Auto, alias, &canonical);
@@ -143,6 +155,35 @@ fn suggest_follows(
             follows.suggest(FollowKind::Pin, name, &top.name);
         }
     }
+}
+
+/// `name`, or where a pin or follow of another source holds it, the first
+/// free one of `<owner>-<name>` and `<name>-2`, `<name>-3`, …, since a row
+/// onto a taken name would rewire its followers onto that other source
+fn free_name(id: &SourceId, name: String, taken: &TakenNames) -> String {
+    let free = |candidate: &String| {
+        taken
+            .get(candidate)
+            .is_none_or(|held| held.as_ref() == Some(id))
+    };
+    if free(&name) {
+        return name;
+    }
+    let owner = match *id {
+        SourceId::Github { ref owner, .. } | SourceId::Gitlab { ref owner, .. } => {
+            Some(format!("{}-{name}", owner.replace(['.', '/'], "-")))
+        },
+        SourceId::Git { .. }
+        | SourceId::Tarball { .. }
+        | SourceId::Indirect { .. }
+        | SourceId::Path { .. } => None,
+    };
+    owner
+        .into_iter()
+        // one of as many more names as are taken is free
+        .chain((2..=taken.len() + 2).map(|count| format!("{name}-{count}")))
+        .find(free)
+        .unwrap_or(name)
 }
 
 pub(super) fn pick_name(id: &SourceId, aliases: &BTreeSet<String>) -> String {
