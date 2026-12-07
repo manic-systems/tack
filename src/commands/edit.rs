@@ -113,13 +113,13 @@ pub fn add(project: &Project, args: &AddArgs) -> Result<()> {
             project.save_pins(&doc)?;
             let (node, identity) = fetched_pin.into_parts();
             let date = Dates::between(None, &node).new.map(render::date);
+            let shown = chosen.as_deref().map_or_else(
+                || render::added_identity(&node, identity.as_str()),
+                |tag| format!("NEW -> {tag}"),
+            );
             let mut lk = project.load_lock()?;
             lk.insert(name.to_owned(), node);
             lk.set_declared(name, &expanded);
-            let shown = chosen.as_deref().map_or_else(
-                || render::added_identity(identity.as_str()),
-                |tag| format!("NEW -> {tag}"),
-            );
             let locked = follow
                 .as_ref()
                 .zip(chosen)
