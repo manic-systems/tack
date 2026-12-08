@@ -6,7 +6,10 @@ use std::{
         HashMap,
     },
     env,
-    fmt,
+    fmt::{
+        self,
+        Write as _,
+    },
     fs,
     mem,
     net::IpAddr,
@@ -33,44 +36,61 @@ use super::error::{
     FetchResult,
 };
 
+struct StoredToken {
+    secret: String,
+    source: String,
+}
+
 pub(super) fn token_for_host(host: &str) -> Option<&'static str> {
+    host_token(host).map(|token| token.secret.as_str())
+}
+
+fn host_token(host: &str) -> Option<&'static StoredToken> {
     let env_token = match host {
         "github.com" => github_env_token(),
         "gitlab.com" => gitlab_env_token(),
         _ => None,
     };
-    env_token.or_else(|| nix_conf().tokens.get(host).map(String::as_str))
+    env_token.or_else(|| nix_conf().tokens.get(host))
 }
 
 /// the env tokens tack fetches with, typed for nix's access-tokens, which
 /// lose to nix.conf's for a host, as they would in the build
 pub(super) fn nix_access_tokens() -> Vec<String> {
-    let github = github_env_token().map(|token| format!("github.com={token}"));
-    let gitlab = gitlab_env_token().map(|token| format!("gitlab.com=OAuth2:{token}"));
+    let github = github_env_token().map(|token| format!("github.com={}", token.secret));
+    let gitlab = gitlab_env_token().map(|token| format!("gitlab.com=OAuth2:{}", token.secret));
     github.into_iter().chain(gitlab).collect()
 }
 
-fn github_env_token() -> Option<&'static str> {
-    static TOKEN: OnceLock<Option<String>> = OnceLock::new();
+fn github_env_token() -> Option<&'static StoredToken> {
+    static TOKEN: OnceLock<Option<StoredToken>> = OnceLock::new();
     TOKEN
         .get_or_init(|| non_empty_env("GITHUB_TOKEN").or_else(|| non_empty_env("GH_TOKEN")))
-        .as_deref()
+        .as_ref()
 }
 
-fn gitlab_env_token() -> Option<&'static str> {
-    static TOKEN: OnceLock<Option<String>> = OnceLock::new();
+fn gitlab_env_token() -> Option<&'static StoredToken> {
+    static TOKEN: OnceLock<Option<StoredToken>> = OnceLock::new();
     TOKEN
         .get_or_init(|| non_empty_env("GITLAB_TOKEN"))
-        .as_deref()
+        .as_ref()
 }
 
-fn non_empty_env(key: &str) -> Option<String> {
-    env::var(key).ok().filter(|value| !value.is_empty())
+fn non_empty_env(key: &str) -> Option<StoredToken> {
+    env::var(key)
+        .ok()
+        .filter(|value| !value.is_empty())
+        .map(|secret| {
+            StoredToken {
+                secret,
+                source: key.to_owned(),
+            }
+        })
 }
 
 #[derive(Default)]
 struct NixConf {
-    tokens:     HashMap<String, String>,
+    tokens:     HashMap<String, StoredToken>,
     netrc_file: Option<PathBuf>,
 }
 
@@ -154,7 +174,10 @@ fn scrape_nix_conf(path: &Path, conf: &mut NixConf, depth: u8) {
                     && !host.is_empty()
                     && !token.is_empty()
                 {
-                    conf.tokens.insert(host.to_owned(), token.to_owned());
+                    conf.tokens.insert(host.to_owned(), StoredToken {
+                        secret: token.to_owned(),
+                        source: format!("access-tokens in {}", path.display()),
+                    });
                 }
             }
         }
@@ -463,19 +486,25 @@ pub(super) fn with_credential_fallback<T>(
     allow_anon: bool,
     attempt: impl FnMut(Credential) -> FetchResult<T>,
 ) -> FetchResult<T> {
-    run_credentials(token_for_host(host), host, allow_anon, attempt)
+    let token = host_token(host).map(|token| (token.secret.as_str(), token.source.as_str()));
+    run_credentials(token, host, allow_anon, attempt)
 }
 
 fn run_credentials<T>(
-    token: Option<&'static str>,
+    token: Option<(&'static str, &'static str)>,
     host: &str,
     allow_anon: bool,
     mut attempt: impl FnMut(Credential) -> FetchResult<T>,
 ) -> FetchResult<T> {
     let token_failure = match token {
-        Some(value) => {
-            match attempt(Credential::Token(value)) {
-                Err(err) if err.is_credential_failure() => Some(err),
+        Some((secret, source)) => {
+            match attempt(Credential::Token(secret)) {
+                Err(mut err) if err.is_credential_failure() => {
+                    if let FetchError::Auth { ref mut what } = err {
+                        let _ = write!(what, " (token from {source})");
+                    }
+                    Some(err)
+                },
                 result => return result,
             }
         },
