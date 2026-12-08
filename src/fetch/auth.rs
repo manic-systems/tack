@@ -45,6 +45,10 @@ pub(super) fn token_for_host(host: &str) -> Option<&'static str> {
     host_token(host).map(|token| token.secret.as_str())
 }
 
+pub(super) fn token_source(host: &str) -> Option<&'static str> {
+    host_token(host).map(|token| token.source.as_str())
+}
+
 fn host_token(host: &str) -> Option<&'static StoredToken> {
     let env_token = match host {
         "github.com" => github_env_token(),

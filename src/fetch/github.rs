@@ -31,7 +31,10 @@ use super::{
         unpack_hashed,
     },
     auth::{
+        Credential,
+        record_rejected_token,
         token_for_host,
+        token_source,
         with_credential_fallback,
     },
     http::HttpClient,
@@ -149,6 +152,8 @@ impl GithubClient {
         Ok(ResolvedGithubRef { rev, last_modified })
     }
 
+    /// codeload answers a token an org's policy forbids, like nixos's on
+    /// fine-grained tokens living past 366 days, with 404, not 403
     fn download_tarball(self, url: &str, into: &Path) -> Result<Unpacked> {
         with_credential_fallback("github.com", true, |credential| {
             let request = HttpClient::with_credential(self.http.get(url), credential);
@@ -156,6 +161,16 @@ impl GithubClient {
                 .http
                 .call(request)
                 .map_err(|err| FetchError::from_ureq(err, url))?;
+            if resp.status() == 404
+                && matches!(credential, Credential::Token(_))
+                && let Ok(anon) = self.http.call(self.http.get(url))
+                && anon.status() == 200
+            {
+                if let Some(source) = token_source("github.com") {
+                    record_rejected_token("codeload.github.com", source, Some("HTTP 404"));
+                }
+                resp = anon;
+            }
             if resp.status() != 200 {
                 return Err(FetchError::from_response(&mut resp, url));
             }
