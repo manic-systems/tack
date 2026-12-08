@@ -34,7 +34,6 @@ use misstep::OptionExt as _;
 use ureq::{
     Agent,
     Body,
-    Error as UreqError,
     RequestBuilder,
     ResponseExt as _,
     http::{
@@ -515,12 +514,6 @@ fn send_once(
     };
     let response = match sent {
         Ok(response) => response,
-        Err(UreqError::StatusCode(401)) => return Ok(SendOutcome::Unauthorized),
-        Err(UreqError::StatusCode(status)) => {
-            return Ok(SendOutcome::Failed(HttpFailure::from_status(
-                method, url, status,
-            )));
-        },
         Err(err) => {
             return Err(err.raise());
         },
