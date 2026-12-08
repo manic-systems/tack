@@ -407,7 +407,8 @@ impl HttpClient {
                 let message = error.message();
                 if error.is_auth() {
                     return Err(FetchError::Auth {
-                        what: message.to_owned(),
+                        what:   message.to_owned(),
+                        reason: Some(message.to_owned()),
                     });
                 }
                 return Err(FetchError::Github(format!("graphql: {message}")));
