@@ -28,7 +28,11 @@ pub enum FetchError {
     NotFound { what: String },
 
     #[error("auth: {what}")]
-    Auth { what: String },
+    Auth {
+        what:   String,
+        /// why the server refused, without the url, for deduplicated warnings
+        reason: Option<String>,
+    },
 
     #[error("rate limited: {what}")]
     RateLimited { what: String },
@@ -62,7 +66,8 @@ impl FetchError {
         match status {
             401 | 403 => {
                 Self::Auth {
-                    what: what.to_owned(),
+                    what:   what.to_owned(),
+                    reason: Some(format!("HTTP {status}")),
                 }
             },
             404 => {
@@ -92,9 +97,17 @@ impl FetchError {
                 what: format!("{what} ({reason})"),
             };
         }
-        let labelled = read_api_error(resp)
+        let detail = read_api_error(resp);
+        let labelled = detail
+            .as_ref()
             .map_or_else(|| what.to_owned(), |message| format!("{what}: {message}"));
-        Self::from_status(status, &labelled)
+        let mut err = Self::from_status(status, &labelled);
+        if let Self::Auth { ref mut reason, .. } = err
+            && let Some(message) = detail
+        {
+            *reason = Some(format!("HTTP {status}: {message}"));
+        }
+        err
     }
 
     pub(super) const fn is_credential_failure(&self) -> bool {

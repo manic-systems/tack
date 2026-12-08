@@ -287,9 +287,10 @@ pub(super) fn cached_http_credential(host: &str) -> Option<HttpCredential> {
 pub(super) fn with_netrc_hint(err: FetchError) -> FetchError {
     const HINT: &str = "nix's netrc-file is only read with TACK_NIX_CONF_TOKENS=1";
     match err {
-        FetchError::Auth { what } if nix_netrc_skipped() => {
+        FetchError::Auth { what, reason } if nix_netrc_skipped() => {
             FetchError::Auth {
                 what: format!("{what} ({HINT})"),
+                reason,
             }
         },
         FetchError::NotFound { what } if nix_netrc_skipped() => {
@@ -500,7 +501,7 @@ fn run_credentials<T>(
         Some((secret, source)) => {
             match attempt(Credential::Token(secret)) {
                 Err(mut err) if err.is_credential_failure() => {
-                    if let FetchError::Auth { ref mut what } = err {
+                    if let FetchError::Auth { ref mut what, .. } = err {
                         let _ = write!(what, " (token from {source})");
                     }
                     Some(err)
@@ -513,7 +514,8 @@ fn run_credentials<T>(
     if !allow_anon {
         return Err(token_failure.unwrap_or_else(|| {
             FetchError::Auth {
-                what: format!("{host}: no usable credentials"),
+                what:   format!("{host}: no usable credentials"),
+                reason: None,
             }
         }));
     }
@@ -524,8 +526,23 @@ fn run_credentials<T>(
             }
             Err(most_actionable(token_failure, anon_failure))
         },
-        result => result,
+        result => {
+            if let Some((_, source)) = token
+                && let Some(FetchError::Auth { ref reason, .. }) = token_failure
+            {
+                record_rejected_token(host, source, reason.as_deref());
+            }
+            result
+        },
     }
+}
+
+/// names no url, so every pin on the host shares one warning
+pub(super) fn record_rejected_token(host: &str, source: &str, reason: Option<&str>) {
+    let why = reason.map_or_else(String::new, |text| format!(" ({text})"));
+    record_fetch_warning(format!(
+        "{host} rejected the token from {source}{why}, fell back to anonymous access"
+    ));
 }
 
 fn most_actionable(token_failure: Option<FetchError>, anon_failure: FetchError) -> FetchError {

@@ -29,7 +29,8 @@ fn credential_ladder_falls_back_only_for_credential_failures() {
         match credential {
             Credential::Token(_) => {
                 Err(FetchError::Auth {
-                    what: "rejected".to_owned(),
+                    what:   "rejected".to_owned(),
+                    reason: None,
                 })
             },
             Credential::Anonymous => Ok(1_i32),
