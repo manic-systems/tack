@@ -216,7 +216,7 @@ enum Cli {
         #[pound(long)]
         submodules: bool,
         /// follows child=parent (repeatable; a bare child follows its namesake)
-        #[pound(long)]
+        #[pound(long, complete = input_names)]
         follows:    Vec<String>,
         /// follow the newest tag matching a template like v{version}
         #[pound(long)]
@@ -313,6 +313,7 @@ pub enum PatchAction {
         #[pound(complete = input_names)]
         name:   String,
         /// the patch as listed in pins.toml
+        #[pound(complete = patch_sources)]
         source: String,
     },
 }
@@ -385,6 +386,19 @@ fn shell_names(_partial: &Partial<'_, '_>, _typed: &str) -> Vec<Candidate> {
     .into_iter()
     .map(|(name, help)| Candidate::new(name).help(help))
     .collect()
+}
+
+/// the patches the pin named earlier on the line declares in pins.toml
+fn patch_sources(partial: &Partial<'_, '_>, _typed: &str) -> Vec<Candidate> {
+    let Some(name) = partial.arg("name").and_then(|given| given.last()) else {
+        return Vec::new();
+    };
+    project_inputs()
+        .into_iter()
+        .filter(|input| input.name == name)
+        .flat_map(|input| input.patches)
+        .map(|patch| Candidate::new(patch.to_string()))
+        .collect()
 }
 
 impl Command {
