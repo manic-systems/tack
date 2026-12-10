@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: EUPL-1.2
 # tack-managed resolver. delete this line to take ownership; tack will leave it alone afterwards.
-# tack-resolver: patched patchedDiff tag version signedBy groups archive defaultType nestedGroups topFollows public flakeInputs
+# tack-resolver: patched patchedDiff tag version signedBy groups archive defaultType nestedGroups topFollows public flakeInputs subgroups
 
 let
   inherit (builtins)
@@ -52,40 +52,93 @@ let
     else
       value;
 
+  hasUrl = entry: entry ? url && !isAttrs entry.url;
+
+  # a table under [inputs] holding pins or subgroups
   isPinGroup =
     entry:
     isAttrs entry
-    && !(entry ? url)
+    && !hasUrl entry
     && all isAttrs (attrValues entry)
-    && any (pin: pin ? url) (attrValues entry);
+    && any (child: hasUrl child || isPinGroup child) (attrValues entry);
 
+  # every pin under `inputs`, each nested one with its group path joined by '/'
   flattenInputs =
-    inputs:
-    foldl' (
-      acc: name:
-      let
-        entry = inputs.${name};
-        pins =
-          if isPinGroup entry then
-            mapAttrs (
-              pin: value:
-              if value ? group then
-                throw "tack: input '${pin}' sits under [inputs.${name}], so it can't also set group"
+    let
+      go =
+        prefix: inputs:
+        foldl' (
+          acc: name:
+          let
+            entry = inputs.${name};
+            path = if prefix == null then name else "${prefix}/${name}";
+            pins =
+              if isPinGroup entry then
+                go path entry
+              else if prefix == null then
+                { ${name} = entry; }
+              else if entry ? group then
+                throw "tack: input '${name}' sits in group '${prefix}' under [inputs], so it can't also set group"
               else
-                value // { group = name; }
-            ) entry
-          else
-            { ${name} = entry; };
-        clashes = filter (pin: acc ? ${pin}) (attrNames pins);
-      in
-      if clashes != [ ] then throw "tack: input '${head clashes}' is defined twice" else acc // pins
-    ) { } (attrNames inputs);
+                {
+                  ${name} = entry // {
+                    group = prefix;
+                  };
+                };
+            clashes = filter (pin: acc ? ${pin}) (attrNames pins);
+          in
+          if clashes != [ ] then throw "tack: input '${head clashes}' is defined twice" else acc // pins
+        ) { } (attrNames inputs);
+    in
+    go null;
 
+  # flatten [groups] into a map from "a/b" paths to each group's own settings
+  flattenGroups =
+    let
+      go =
+        prefix: groups:
+        foldl' (
+          acc: name:
+          let
+            table = groups.${name};
+            path = if prefix == null then name else "${prefix}/${name}";
+            subgroups = filter (k: k != "follows" && isAttrs table.${k}) (attrNames table);
+            nested = go path (removeAttrs table (filter (k: !elem k subgroups) (attrNames table)));
+            found = {
+              ${path} = removeAttrs table subgroups;
+            }
+            // nested;
+            clashes = filter (group: acc ? ${group}) (attrNames found);
+          in
+          if !isAttrs table then
+            throw "tack: group '${path}' is not a table"
+          else if clashes != [ ] then
+            throw "tack: group '${head clashes}' is declared twice, once nested and once with '/'"
+          else
+            acc // found
+        ) { } (attrNames groups);
+    in
+    go null;
+
+  groupAncestors =
+    group:
+    foldl' (
+      acc: seg: acc ++ [ (if acc == [ ] then seg else "${elemAt acc (length acc - 1)}/${seg}") ]
+    ) [ ] (filter isString (split "/" group));
+
+  # each pin takes its groups' settings, outermost first, then its own
   pinsOf =
     toml:
-    mapAttrs (_: pin: if pin ? group then (toml.groups or { }).${pin.group} or { } // pin else pin) (
-      flattenInputs (toml.inputs or { })
-    );
+    let
+      groups = flattenGroups (toml.groups or { });
+    in
+    mapAttrs (
+      _: pin:
+      if pin ? group then
+        foldl' (acc: group: acc // groups.${group} or { }) { } (groupAncestors pin.group) // pin
+      else
+        pin
+    ) (flattenInputs (toml.inputs or { }));
 
   knownTypes = [
     "github"
@@ -279,7 +332,7 @@ let
       lock = fromJSON (readFile (resolverDir + "/pins.lock.json"));
       declared =
         if
-          any (reserved: pins.inputs or { } ? ${reserved}) [
+          any (reserved: allPins ? ${reserved}) [
             "_meta"
             "_patched"
             "_nested"
@@ -1249,7 +1302,7 @@ let
           tackPinsPath = dir + "/.tack/pins.toml";
           hasTack = pathExists tackPinsPath;
           upPins = if hasTack then fromTOML (readFile tackPinsPath) else { };
-          tackInputs = upPins.inputs or { };
+          tackInputs = flattenInputs (upPins.inputs or { });
           tackOverrides = intersectAttrs tackInputs (followOverridesForSide {
             side = "tack";
             policy = levelFollows;
