@@ -1,7 +1,14 @@
 // SPDX-License-Identifier: EUPL-1.2
 
-use std::collections::BTreeSet;
+use std::{
+    collections::BTreeSet,
+    io::{
+        self,
+        Write as _,
+    },
+};
 
+use caress::Shell;
 use pound::{
     Parse,
     complete::{
@@ -209,7 +216,7 @@ enum Cli {
         #[pound(long)]
         submodules: bool,
         /// follows child=parent (repeatable; a bare child follows its namesake)
-        #[pound(long)]
+        #[pound(long, complete = input_names)]
         follows:    Vec<String>,
         /// follow the newest tag matching a template like v{version}
         #[pound(long)]
@@ -276,6 +283,12 @@ enum Cli {
     },
     /// reapply an undone edit
     Redo,
+    /// print a shell completion script
+    Completion {
+        /// shell to print for: bash, zsh, fish, nu, elvish or powershell
+        #[pound(complete = shell_names)]
+        shell: Shell,
+    },
 }
 
 #[derive(Parse, Debug, PartialEq, Eq)]
@@ -300,13 +313,15 @@ pub enum PatchAction {
         #[pound(complete = input_names)]
         name:   String,
         /// the patch as listed in pins.toml
+        #[pound(complete = patch_sources)]
         source: String,
     },
 }
 
-pub fn parse() -> Command {
+/// parse argv into a command, or `None` after printing a completion script
+pub fn parse() -> Option<Command> {
     caress::handle(Cli::SPEC);
-    Cli::parse().into()
+    Cli::parse().into_command()
 }
 
 fn project_pins() -> Option<PinsDoc> {
@@ -356,6 +371,34 @@ fn signer_names(_partial: &Partial<'_, '_>, _typed: &str) -> Vec<Candidate> {
                 .collect()
         })
         .unwrap_or_default()
+}
+
+/// the spellings [`caress::Shell`] accepts, with a friendlier name for `nu`
+fn shell_names(_partial: &Partial<'_, '_>, _typed: &str) -> Vec<Candidate> {
+    [
+        ("bash", "bash"),
+        ("zsh", "zsh"),
+        ("fish", "fish"),
+        ("nu", "nushell"),
+        ("elvish", "elvish"),
+        ("powershell", "powershell"),
+    ]
+    .into_iter()
+    .map(|(name, help)| Candidate::new(name).help(help))
+    .collect()
+}
+
+/// the patches the pin named earlier on the line declares in pins.toml
+fn patch_sources(partial: &Partial<'_, '_>, _typed: &str) -> Vec<Candidate> {
+    let Some(name) = partial.arg("name").and_then(|given| given.last()) else {
+        return Vec::new();
+    };
+    project_inputs()
+        .into_iter()
+        .filter(|input| input.name == name)
+        .flat_map(|input| input.patches)
+        .map(|patch| Candidate::new(patch.to_string()))
+        .collect()
 }
 
 impl Command {
@@ -426,54 +469,64 @@ impl Command {
     }
 }
 
-impl From<Cli> for Command {
-    fn from(cli: Cli) -> Self {
-        match cli {
-            Cli::Init {
+impl Cli {
+    /// turn a parsed command line into an app command, or print a completion
+    /// script and return `None`
+    #[expect(
+        clippy::too_many_lines,
+        reason = "a flat mapping from the parser to the app command"
+    )]
+    fn into_command(self) -> Option<Command> {
+        let command = match self {
+            Self::Completion { shell } => {
+                let _write_result = write!(io::stdout(), "{}", shell.script("tack"));
+                return None;
+            },
+            Self::Init {
                 force,
                 resolver,
                 flake,
                 convert,
             } => {
-                Self::Init {
+                Command::Init {
                     force,
                     resolver,
                     flake,
                     convert,
                 }
             },
-            Cli::Update {
+            Self::Update {
                 accept,
                 refresh_patches,
                 exclude,
                 names,
             } => {
-                Self::Update {
+                Command::Update {
                     names,
                     exclude: split_list(&exclude),
                     accept,
                     refresh_patches,
                 }
             },
-            Cli::Look {
+            Self::Look {
                 verbose,
                 exclude,
                 names,
             } => {
-                Self::Look {
+                Command::Look {
                     names,
                     exclude: split_list(&exclude),
                     verbose,
                 }
             },
-            Cli::Tree { exclude, names } => {
-                Self::Tree {
+            Self::Tree { exclude, names } => {
+                Command::Tree {
                     names,
                     exclude: split_list(&exclude),
                 }
             },
-            Cli::Verify { base } => Self::Verify { base },
-            Cli::Add {
+            Self::Verify { base } => Command::Verify { base },
+            Self::Add {
                 name,
                 url,
                 flake,
@@ -493,7 +546,7 @@ impl From<Cli> for Command {
                 } else {
                     flake.then_some(PinType::Flake)
                 };
-                Self::Add(AddArgs {
+                Command::Add(AddArgs {
                     name,
                     url,
                     pin_type,
@@ -505,27 +558,28 @@ impl From<Cli> for Command {
                     tags_from,
                 })
             },
-            Cli::Rm { name } => Self::Rm { name },
-            Cli::Alias { name, template, rm } => Self::Alias { name, template, rm },
-            Cli::Freeze { names } => {
-                Self::SetFrozen {
+            Self::Rm { name } => Command::Rm { name },
+            Self::Alias { name, template, rm } => Command::Alias { name, template, rm },
+            Self::Freeze { names } => {
+                Command::SetFrozen {
                     names,
                     frozen: true,
                 }
             },
-            Cli::Unfreeze { names } => {
-                Self::SetFrozen {
+            Self::Unfreeze { names } => {
+                Command::SetFrozen {
                     names,
                     frozen: false,
                 }
             },
-            Cli::Signer { action } => Self::Signer(action),
-            Cli::Patch { action } => Self::Patch(action),
-            Cli::Materialize { names } => Self::Materialize { names },
-            Cli::Dedup => Self::Dedup,
-            Cli::Undo { list } => Self::Undo { list },
-            Cli::Redo => Self::Redo,
-        }
+            Self::Signer { action } => Command::Signer(action),
+            Self::Patch { action } => Command::Patch(action),
+            Self::Materialize { names } => Command::Materialize { names },
+            Self::Dedup => Command::Dedup,
+            Self::Undo { list } => Command::Undo { list },
+            Self::Redo => Command::Redo,
+        };
+        Some(command)
     }
 }
 

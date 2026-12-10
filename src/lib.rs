@@ -95,7 +95,9 @@ pub use source::{
 
 #[must_use]
 pub fn run() -> ExitCode {
-    let cmd = cli::parse();
+    let Some(cmd) = cli::parse() else {
+        return ExitCode::SUCCESS;
+    };
 
     match app::run(cmd) {
         Ok(()) => ExitCode::SUCCESS,

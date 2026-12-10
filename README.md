@@ -18,15 +18,23 @@ to learn more about what tack is and what it offers, check out the [documentatio
 ## completions
 
 The Nix package installs completions for Bash, Zsh, Fish and Nushell. To set
-completions up by hand, source the script tack prints.
+them up by hand, have your shell evaluate the script `tack completion` prints.
 
-| shell  | setup                                                    |
-|--------|----------------------------------------------------------|
-| bash   | `source <(COMPLETE=bash tack)`                           |
-| zsh    | `COMPLETE=zsh tack > ~/.zfunc/_tack`, with it in `fpath` |
-| fish   | `COMPLETE=fish tack \| source`                           |
-| nu     | `COMPLETE=nu tack \| save tack.nu`, then `source` it     |
-| elvish | `eval (env COMPLETE=elvish tack \| slurp)`               |
+| shell      | setup                                                             |
+|------------|-------------------------------------------------------------------|
+| bash       | `eval "$(tack completion bash)"`                                  |
+| zsh        | `eval "$(tack completion zsh)"`                                   |
+| fish       | `tack completion fish \| source`                                  |
+| nu         | `tack completion nu \| save tack.nu`, then `source` it            |
+| elvish     | `eval (tack completion elvish \| slurp)`                          |
+| powershell | `tack completion powershell \| Out-String \| Invoke-Expression`   |
+
+The scripts complete subcommands, flags and the pins and groups in the nearest
+`pins.toml`. `COMPLETE=<shell> tack` prints the same script, and is what a
+packager can use to write completion files at build time.
+
+zsh needs `compinit` first (`autoload -Uz compinit && compinit`), which most
+`.zshrc` files already run.
 
 ## binary cache
 
