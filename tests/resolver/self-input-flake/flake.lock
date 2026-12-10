@@ -1,0 +1,19 @@
+{
+  "root": "root",
+  "version": 7,
+  "nodes": {
+    "root": {
+      "inputs": {
+        "x": "x"
+      }
+    },
+    "x": {
+      "flake": false,
+      "locked": {
+        "type": "path",
+        "path": "/nix/store/spypvw9zsklab8d7r880ayjq7i2vj2cc-source",
+        "narHash": "sha256-ezwaocY2+dQjBPn4tbgA1zXMnmIwoRZbRdBN5n27ZMo="
+      }
+    }
+  }
+}

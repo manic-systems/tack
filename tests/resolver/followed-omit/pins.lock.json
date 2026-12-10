@@ -1,0 +1,10 @@
+{
+  "p": {
+    "type": "path",
+    "path": "../followed-flake"
+  },
+  "q": {
+    "type": "path",
+    "path": "../followed-flake"
+  }
+}

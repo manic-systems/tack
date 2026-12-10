@@ -1,0 +1,24 @@
+# SPDX-License-Identifier: EUPL-1.2
+
+# each follows runs through the other, a cycle no resolution can finish
+[inputs.p]
+follows = { immediate = "q/other" }
+type    = "fetch"
+url     = "path:../level1"
+
+[inputs.q]
+follows = { other = "p/immediate" }
+type    = "fetch"
+url     = "path:../level1"
+
+# runs into that cycle without being part of it
+[inputs.r]
+follows = { immediate = "p/immediate" }
+type    = "fetch"
+url     = "path:../level1"
+
+# a chain through q that ends
+[inputs.s]
+follows = { immediate = "q/immediate" }
+type    = "fetch"
+url     = "path:../level1"

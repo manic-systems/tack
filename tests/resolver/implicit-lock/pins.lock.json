@@ -1,0 +1,10 @@
+{
+  "implicit": {
+    "type": "path",
+    "path": "../implicit-flake"
+  },
+  "selfinput": {
+    "type": "path",
+    "path": "../self-input-flake"
+  }
+}

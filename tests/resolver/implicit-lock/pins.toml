@@ -1,0 +1,7 @@
+# SPDX-License-Identifier: EUPL-1.2
+
+[inputs.implicit]
+url = "path:../implicit-flake"
+
+[inputs.selfinput]
+url = "path:../self-input-flake"
