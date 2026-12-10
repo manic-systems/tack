@@ -108,6 +108,7 @@ pub fn fetch_input(
     submodules: bool,
     patched: bool,
     expanded: &str,
+    dir: Option<&str>,
 ) -> Result<FetchedPin> {
     match pin_type {
         PinType::Fixed => fetch::fetch_fixed_pin(name, expanded, unpack),
@@ -118,7 +119,7 @@ pub fn fetch_input(
             }
             fetched.add_to_store(name);
             Ok(if pin_type == PinType::Fetch {
-                fetched.offer_archive()
+                fetched.offer_archive(dir)
             } else {
                 fetched
             })
@@ -236,7 +237,7 @@ fn check_signers(
             })
         },
         Err(err) => {
-            resolution.outcome = UpdateOutcome::Failed(render::printable(&format!("{err:#}")));
+            resolution.outcome = UpdateOutcome::Failed(fetch::report_line(&err));
             resolution.node = None;
             resolution.drift = false;
             SignerMark::Keep
@@ -255,7 +256,7 @@ impl PinResolution {
 
     fn failed(err: &misstep::Report, warning: Option<String>) -> Self {
         Self {
-            outcome: UpdateOutcome::Failed(format!("{err:#}")),
+            outcome: UpdateOutcome::Failed(fetch::report_line(err)),
             node: None,
             upstream: None,
             patched: Settled::Current,
@@ -344,6 +345,7 @@ fn classify(
         input.submodules,
         !input.patches.is_empty(),
         expanded,
+        input.dir.as_deref(),
     ) {
         Ok(fetched) => fetched,
         Err(err) => return PinResolution::failed(&err, warning),
@@ -677,10 +679,12 @@ fn settle_patches(
     if matches!(resolution.outcome, UpdateOutcome::Failed(_)) {
         return;
     }
-    let moved = resolution.node.is_some();
     let Some(node) = resolution.node.as_ref().or_else(|| lock.get(&input.name)) else {
         return;
     };
+    // a path pin's lock says only where it is, so whether its tree changed
+    // is only known by patching it again, which reads it all anyway
+    let moved = resolution.node.is_some() || matches!(*node, LockedNode::Path { .. });
     let pin = PatchedPin::new(project, &input.name, node).with_upstream(upstream);
     let mode = if refresh { Mode::Refresh } else { Mode::Update };
     let locked = lock.patched(&input.name);
@@ -757,7 +761,8 @@ fn settle_patches(
             } else {
                 String::new()
             };
-            resolution.outcome = UpdateOutcome::Failed(format!("{err:#}{hint}"));
+            resolution.outcome =
+                UpdateOutcome::Failed(format!("{}{hint}", fetch::report_line(&err)));
             resolution.node = None;
         },
     }
@@ -1032,7 +1037,7 @@ fn classify_look(
     }
     let source = match expanded.parse::<Source>() {
         Ok(source) => source,
-        Err(err) => return (LookOutcome::Failed(format!("{err:#}")), None),
+        Err(err) => return (LookOutcome::Failed(fetch::report_line(&err)), None),
     };
     if matches!(source, Source::Path { .. }) {
         return (LookOutcome::Skipped("local path".to_owned()), None);
@@ -1077,7 +1082,7 @@ fn classify_look(
                 log,
             )
         },
-        Err(err) => (LookOutcome::Failed(format!("{err:#}")), None),
+        Err(err) => (LookOutcome::Failed(fetch::report_line(&err)), None),
     }
 }
 
@@ -1129,7 +1134,7 @@ pub(super) fn look(
                     };
                     look_followed(input, followed, &current, verbose, &session)
                 },
-                Err(err) => (LookOutcome::Failed(format!("{err:#}")), None, None),
+                Err(err) => (LookOutcome::Failed(fetch::report_line(&err)), None, None),
             };
         let mut warnings = Vec::from_iter(localized.warning);
         let pulls = match (lock.get(&input.name), lock.patched(&input.name)) {

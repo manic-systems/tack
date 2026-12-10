@@ -18,42 +18,116 @@ use ureq::{
     },
 };
 
-use crate::render::printable;
+use crate::render::{
+    printable,
+    without_userinfo,
+};
 
 pub type FetchResult<T> = Result<T, FetchError>;
 
+/// an error as one line: what its deepest source says, which the layers
+/// above it, gix's among them, only restate, and never as `Debug`
+pub fn root_cause(err: &(dyn Error + 'static)) -> String {
+    let mut deepest = err;
+    while let Some(source) = deepest.source() {
+        deepest = source;
+    }
+    let said = one_line(&deepest.to_string());
+    if said.is_empty() {
+        one_line(&err.to_string())
+    } else {
+        said
+    }
+}
+
+/// a report as a person reads it, in one line: its contexts, newest first,
+/// then its error and the root cause the layers between only restate, each
+/// as `Display` has it, never the alternate form, which gix makes its
+/// `Debug` tree. Nothing in it a terminal would act on, and no url's
+/// userinfo
+pub fn report_line<E>(report: &misstep::Report<E>) -> String {
+    let line = error_line(report.error());
+    let mut parts = report
+        .contexts()
+        .iter()
+        .rev()
+        .map(|context| one_line(context.message()))
+        .filter(|context| !context.is_empty() && !line.contains(context.as_str()))
+        .collect::<Vec<_>>();
+    parts.push(line);
+    printable(&parts.join(": "))
+}
+
+/// an error as [`report_line`] has a report's
+fn error_line(top: &(dyn Error + 'static)) -> String {
+    let said = one_line(&top.to_string());
+    if top.source().is_none() {
+        return said;
+    }
+    let cause = root_cause(top);
+    if said.contains(&cause) {
+        said
+    } else if cause.contains(&said) || said.is_empty() {
+        cause
+    } else {
+        format!("{said}: {cause}")
+    }
+}
+
+/// `text` on one line: its lines joined, blank ones and the source excerpts
+/// of a parser's diagnostic (`1 | x = [`, `  |     ^`) left out, so a TOML
+/// error keeps its line, column and reason
+pub fn one_line(text: &str) -> String {
+    let mut line = String::new();
+    for part in text.lines().map(str::trim) {
+        let excerpt = part
+            .trim_start_matches(|ch: char| ch.is_ascii_digit())
+            .trim_start()
+            .starts_with('|');
+        if part.is_empty() || excerpt {
+            continue;
+        }
+        if !line.is_empty() {
+            let joined = line.ends_with([':', ',', ';', '.', '(', '-']);
+            line.push_str(if joined { " " } else { ": " });
+        }
+        line.push_str(part);
+    }
+    line
+}
+
 #[derive(thiserror::Error, Debug)]
 pub enum FetchError {
-    #[error("{what} not found")]
+    #[error("{} not found", without_userinfo(what))]
     NotFound { what: String },
 
-    #[error("auth: {what}")]
+    #[error("auth: {}", without_userinfo(what))]
     Auth { what: String },
 
-    #[error("rate limited: {what}")]
+    #[error("rate limited: {}", without_userinfo(what))]
     RateLimited { what: String },
 
-    #[error("network: {0}")]
+    #[error("network: {}", without_userinfo(.0))]
     Transport(String),
 
     /// the remote's transport cannot fetch single trees and blobs
-    #[error("sparse scan needs an http remote, not {0}")]
+    #[error("sparse scan needs an http remote, not {}", without_userinfo(.0))]
     SparseUnsupported(String),
 
-    #[error("decoding {what}")]
+    #[error("decoding {}", without_userinfo(what))]
     Decode {
         what:   String,
         #[source]
         source: Box<dyn Error + Send + Sync>,
     },
 
-    #[error("unexpected github response: {0}")]
+    #[error("unexpected github response: {}", without_userinfo(.0))]
     Github(String),
 
-    #[error("unexpected gitlab response: {0}")]
+    #[error("unexpected gitlab response: {}", without_userinfo(.0))]
     Gitlab(String),
 
-    #[error("unexpected forge response: {0}")]
+    #[error("unexpected forge response: {}", without_userinfo(.0))]
     Forge(String),
 }
 
@@ -161,3 +235,7 @@ fn reset_hint(headers: &HeaderMap) -> String {
 fn header_value(headers: &HeaderMap, name: &str) -> Option<String> {
     headers.get(name)?.to_str().ok().map(str::to_owned)
 }
+
+#[cfg(test)]
+#[path = "error_tests.rs"]
+mod tests;

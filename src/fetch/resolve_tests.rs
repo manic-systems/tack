@@ -1,5 +1,17 @@
 // SPDX-License-Identifier: EUPL-1.2
 
+use std::{
+    fs,
+    os::unix::fs::PermissionsExt as _,
+    sync::{
+        Arc,
+        atomic::{
+            AtomicBool,
+            Ordering,
+        },
+    },
+};
+
 use serde_json::json;
 
 use super::{
@@ -7,8 +19,14 @@ use super::{
     fetch_pin,
     git,
     git_pin_from_checkout,
+    has_tack,
+    locked_file,
 };
 use crate::{
+    fetch::{
+        report_line,
+        test_server::answering,
+    },
     lock::LockedNode,
     source::Source,
 };
@@ -17,23 +35,47 @@ fn node(value: serde_json::Value) -> LockedNode {
     LockedNode::from_value(value).unwrap()
 }
 
+/// a path pin is locked as where it is, with one stat and no walk of its
+/// tree: an unreadable dir deep inside doesn't fail it, and nothing in the
+/// tree changes its identity
 #[test]
-fn path_pin_locks_absolute_targets_with_a_metadata_fingerprint() {
-    use std::fs;
-
+fn path_pin_locks_where_it_is_without_walking_its_tree() {
     let tmp = tempfile::tempdir().unwrap();
-    fs::write(tmp.path().join("f"), "hello").unwrap();
+    let deep = tmp.path().join("a/b/c");
+    fs::create_dir_all(deep.join("locked")).unwrap();
+    fs::write(deep.join("f"), "hello").unwrap();
+    fs::set_permissions(deep.join("locked"), fs::Permissions::from_mode(0o000)).unwrap();
+    let path = tmp.path().to_string_lossy().into_owned();
 
-    let absolute = Source::Path {
-        path: tmp.path().to_string_lossy().into_owned(),
-    };
-    let absolute_fetched = fetch_pin(&absolute, false, false).unwrap();
-    let (absolute_locked, absolute_identity) = absolute_fetched.into_parts();
+    let absolute = Source::Path { path: path.clone() };
+    let absolute_fetched = fetch_pin(&absolute, false, false);
+    fs::set_permissions(deep.join("locked"), fs::Permissions::from_mode(0o755)).unwrap();
+    let (absolute_locked, absolute_identity) = absolute_fetched.unwrap().into_parts();
     assert_eq!(absolute_locked.hash(), None);
-    assert!(
-        absolute_identity
-            .as_str()
-            .starts_with(&format!("path:{}:", tmp.path().display()))
+    assert_eq!(absolute_identity, FetchIdentity::Path(path.clone()));
+    let written = serde_json::to_value(&absolute_locked).unwrap();
+    assert_eq!(written["type"], "path");
+    assert_eq!(written["path"], path.as_str());
+    assert!(written.get("treeEntries").is_none(), "{written}");
+    assert_eq!(
+        absolute_locked.resolved_identity().unwrap().into_string(),
+        path
+    );
+
+    // a lock an older tack wrote with a walk's stamp still reads, as the
+    // same path, and loses the stamp when it's saved
+    let older = node(json!({
+        "type": "path",
+        "path": path,
+        "lastModified": 1_700_i64,
+        "mtimeNanos": 1_700_000_000_000_i64,
+        "treeSize": 5_u64,
+        "treeEntries": 4_u64,
+    }));
+    assert_eq!(older.resolved_identity().unwrap().into_string(), path);
+    assert_eq!(
+        serde_json::to_value(&older).unwrap(),
+        json!({ "type": "path", "path": path, "lastModified": 1_700_i64 })
     );
 
     let relative = Source::Path {
@@ -83,4 +125,103 @@ fn gitlab_git_url_checkout_stays_generic_git_lock() {
         identity,
         FetchIdentity::Rev("abc1230000000000000000000000000000000000".to_owned())
     );
+}
+
+fn git_node_at(url: &str) -> LockedNode {
+    node(json!({
+        "type": "git",
+        "url": url,
+        "rev": "1111111111111111111111111111111111111111",
+        "narHash": "sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+    }))
+}
+
+/// a raw-file 404 from a forge where nothing of the repo reads is no proof
+/// the file is missing: the repo may be private, so git asks it, and here
+/// it wants a login and says so, rather than the pin showing no inputs
+#[test]
+fn a_raw_miss_from_a_repo_nothing_reads_is_left_to_git() {
+    let base = answering(|request| {
+        request
+            .contains("/raw/commit/")
+            .then(|| ("404 Not Found", String::new()))
+    });
+    let err = locked_file(&git_node_at(&format!("{base}/repo.git")), "flake.lock").unwrap_err();
+    let line = report_line(&err);
+    assert!(
+        line.contains("authentication required for localhost"),
+        "{line}"
+    );
+}
+
+/// a raw-file 404 is believed when the flake.nix beside it reads at the
+/// same rev
+#[test]
+fn a_raw_miss_beside_a_file_that_reads_is_believed() {
+    let base = answering(|request| {
+        let path = request.split_whitespace().nth(1)?;
+        path.contains("/raw/commit/").then(|| {
+            if path.ends_with("/flake.nix") {
+                ("200 OK", "{ outputs = _: { }; }".to_owned())
+            } else {
+                ("404 Not Found", String::new())
+            }
+        })
+    });
+    let found = locked_file(&git_node_at(&format!("{base}/repo.git")), "flake.lock");
+    assert_eq!(found.unwrap(), None);
+}
+
+/// a symlinked flake.lock reads raw as its target's path, which isn't the
+/// file: the tree is asked, which follows the link, rather than the path
+/// being parsed as the lock
+#[test]
+fn a_raw_symlink_is_left_to_the_tree() {
+    let base = answering(|request| {
+        request
+            .contains("/raw/commit/")
+            .then(|| ("200 OK", "nix/flake.lock".to_owned()))
+    });
+    let found = locked_file(&git_node_at(&format!("{base}/repo.git")), "flake.lock");
+    assert!(found.is_err(), "{found:?}");
+}
+
+/// raw files are a superproject's, so a pin with submodules is read from
+/// its tree, never from them
+#[test]
+fn a_pin_with_submodules_reads_no_raw_file() {
+    let raw_asked = Arc::new(AtomicBool::new(false));
+    let asked = Arc::clone(&raw_asked);
+    let base = answering(move |request| {
+        request.contains("/raw/commit/").then(|| {
+            asked.store(true, Ordering::SeqCst);
+            ("200 OK", "{}".to_owned())
+        })
+    });
+    let pin = node(json!({
+        "type": "git",
+        "url": format!("{base}/repo.git"),
+        "rev": "1111111111111111111111111111111111111111",
+        "narHash": "sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+        "submodules": true,
+    }));
+    let found = locked_file(&pin, "flake.lock");
+    assert!(found.is_err(), "{found:?}");
+    assert!(!raw_asked.load(Ordering::SeqCst));
+}
+
+/// an archive is refused a tree with a tack project only where the resolver
+/// looks for one, at its root or under its dir, not anywhere in it
+#[test]
+fn has_tack_looks_at_the_root_and_the_dir_only() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    fs::create_dir_all(root.join("tests/fixture/.tack")).unwrap();
+    fs::write(root.join("tests/fixture/.tack/pins.toml"), "").unwrap();
+    assert!(!has_tack(root, None));
+    assert!(!has_tack(root, Some("sub")));
+    assert!(has_tack(root, Some("tests/fixture")));
+    fs::create_dir_all(root.join(".tack")).unwrap();
+    fs::write(root.join(".tack/pins.toml"), "").unwrap();
+    assert!(has_tack(root, None));
 }

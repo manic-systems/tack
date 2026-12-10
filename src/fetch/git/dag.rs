@@ -61,6 +61,8 @@ use crate::fetch::{
     FetchResult,
     RemoteTag,
     auth::record_fetch_warning,
+    error::root_cause,
+    extra_header::rewritten,
     git_http,
 };
 
@@ -375,7 +377,12 @@ fn list_refs(
         Vec::new(),
         &mut progress,
     )
-    .map_err(|err| FetchError::Transport(format!("git protocol handshake {url}: {err}")))?;
+    .map_err(|err| {
+        FetchError::Transport(format!(
+            "git protocol handshake {url}: {}",
+            root_cause(&err)
+        ))
+    })?;
 
     if let Some(refs) = handshake.refs.take() {
         return Ok(refs);
@@ -387,7 +394,7 @@ fn list_refs(
         ("agent", Some("tack".to_owned())),
     )
     .invoke_blocking(&mut transport, &mut progress, true)
-    .map_err(|err| FetchError::Transport(format!("git ls-refs {url}: {err}")))
+    .map_err(|err| FetchError::Transport(format!("git ls-refs {url}: {}", root_cause(&err))))
 }
 
 struct FetchShape<'a> {
@@ -612,7 +619,12 @@ fn fetch_pack<'a>(
         Vec::new(),
         &mut progress,
     )
-    .map_err(|err| FetchError::Transport(format!("git protocol handshake {url}: {err}")))?;
+    .map_err(|err| {
+        FetchError::Transport(format!(
+            "git protocol handshake {url}: {}",
+            root_cause(&err)
+        ))
+    })?;
 
     let mut features = gix_protocol::Command::Fetch
         .default_features(handshake.server_protocol_version, &handshake.capabilities);
@@ -641,16 +653,19 @@ fn fetch_pack<'a>(
         args.want(want);
     }
 
-    let mut reader = args
-        .send(&mut transport, true)
-        .map_err(|err| FetchError::Transport(format!("git filtered fetch {url}: {err}")))?;
+    let mut reader = args.send(&mut transport, true).map_err(|err| {
+        FetchError::Transport(format!("git filtered fetch {url}: {}", root_cause(&err)))
+    })?;
     if sideband_all {
         install_sideband_handler(&mut reader);
     }
     let response =
         Response::from_line_reader(handshake.server_protocol_version, &mut reader, true, false)
             .map_err(|err| {
-                FetchError::Transport(format!("read git filtered fetch {url}: {err}"))
+                FetchError::Transport(format!(
+                    "read git filtered fetch {url}: {}",
+                    root_cause(&err)
+                ))
             })?;
     if !response.has_pack() {
         return Ok(());
@@ -839,11 +854,13 @@ fn low_level_transport(parsed_url: gix::Url, url: &str) -> FetchResult<Box<dyn T
         | Scheme::Ext
         | Scheme::Helper(_)
         | Scheme::HelperUrl(_) => {
-            connect::connect(url, connect::Options {
+            connect::connect(rewritten(url).as_str(), connect::Options {
                 version: gix_transport::Protocol::V2,
                 ..Default::default()
             })
-            .map_err(|err| FetchError::Transport(format!("connect git transport {url}: {err}")))
+            .map_err(|err| {
+                FetchError::Transport(format!("connect git transport {url}: {}", root_cause(&err)))
+            })
         },
     }
 }
@@ -854,7 +871,8 @@ fn parse_object_id(rev: &str) -> FetchResult<gix::ObjectId> {
 }
 
 fn parse_git_url(url: &str) -> FetchResult<gix::Url> {
-    gix::Url::try_from(url)
+    // fetched from where git's url.<base>.insteadOf sends it
+    gix::Url::try_from(rewritten(url).as_str())
         .map_err(|err| FetchError::Transport(format!("parse git url {url}: {err}")))
 }
 

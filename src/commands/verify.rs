@@ -16,6 +16,7 @@ use misstep::{
 
 use crate::{
     error::user_bail,
+    fetch::report_line,
     lock::{
         LockFile,
         LockedNode,
@@ -97,7 +98,7 @@ pub fn verify(project: &Project, base: Option<&str>) -> Result<VerifyReport> {
         .map(|input| {
             let outcome = match check(input, &lock, trusted.as_ref(), &keyring) {
                 Ok((signer, notes)) => VerifyOutcome::Signed { signer, notes },
-                Err(err) => VerifyOutcome::Failed(format!("{err:#}")),
+                Err(err) => VerifyOutcome::Failed(report_line(&err)),
             };
             PinVerify {
                 name: input.name.clone(),

@@ -228,7 +228,7 @@ impl<'a> Tack<'a> {
         let recorded = HistoryStore::for_project(self.project).record(label, pre, post);
         let (captured_external, history_error) = match recorded {
             Ok(captured_external) => (captured_external, None),
-            Err(err) => (false, Some(format!("{err:#}"))),
+            Err(err) => (false, Some(fetch::report_line(&err))),
         };
         result.map(|value| {
             Recorded {

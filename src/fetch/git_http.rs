@@ -56,6 +56,7 @@ use super::{
         HttpClient,
     },
 };
+use crate::render::without_userinfo;
 
 pub(super) fn boxed(parsed_url: gix::Url) -> Box<dyn BlockingTransport + Send> {
     Box::new(connect_http(
@@ -223,6 +224,21 @@ impl HttpFailure {
             message: format!(
                 "authentication required for {host}: no usable credential (tried nix.conf \
                  access-tokens, ~/.netrc, git credential helper)"
+            ),
+        }
+    }
+
+    /// a 401 from the host a request was redirected to, which tack sends no
+    /// credential: one for the host asked would be stripped on the way, and
+    /// one for the host that answers was never asked for
+    fn redirected_login(asked: &str, landed: &str) -> Self {
+        Self {
+            kind:    io::ErrorKind::Other,
+            message: format!(
+                "authentication required for {}, which {} redirected to; tack sends no credential \
+                 across a redirect to another host, so use that host's url",
+                host_label(landed),
+                host_label(asked)
             ),
         }
     }
@@ -487,35 +503,47 @@ fn take_pending_body(state: &Arc<Mutex<PendingPost>>) -> io::Result<LazyBody> {
 
 enum SendOutcome {
     Response(Response<Body>),
-    Unauthorized,
+    /// a 401, and where it came from when a redirect took the request to
+    /// another host
+    Unauthorized(Option<String>),
     Failed(HttpFailure),
 }
 
 fn send_once(
     agent: &'static Agent,
-    method: Method,
-    url: &str,
+    attempt: Attempt<'_>,
     header_lines: &[String],
-    body: &[u8],
-    reach: Reach,
 ) -> Result<SendOutcome, HttpError> {
+    let Attempt {
+        method,
+        url,
+        body,
+        reach,
+    } = attempt;
+    // a failed status is a response, so a 401 says where it landed
     let sent = match method {
         Method::Get => {
-            HttpClient::global().call_reaching(apply_headers(agent.get(url), header_lines), reach)
+            let request = apply_headers(agent.get(url), header_lines)
+                .config()
+                .http_status_as_error(false)
+                .build();
+            HttpClient::global().call_reaching(request, reach)
         },
         Method::Post => {
             let extra = extra_header::for_url(url, reach);
-            let request = extra_header::apply(apply_headers(agent.post(url), header_lines), &extra);
+            let request = extra_header::apply(apply_headers(agent.post(url), header_lines), &extra)
+                .config()
+                .http_status_as_error(false);
             if extra.is_empty() {
-                request.send(body)
+                request.build().send(body)
             } else {
-                request.config().max_redirects(0).build().send(body)
+                request.max_redirects(0).build().send(body)
             }
         },
     };
     let response = match sent {
         Ok(response) => response,
-        Err(UreqError::StatusCode(401)) => return Ok(SendOutcome::Unauthorized),
+        Err(UreqError::StatusCode(401)) => return Ok(SendOutcome::Unauthorized(None)),
         Err(UreqError::StatusCode(status)) => {
             return Ok(SendOutcome::Failed(HttpFailure::from_status(
                 method, url, status,
@@ -527,7 +555,10 @@ fn send_once(
     };
     let status = response.status();
     if status == 401 {
-        return Ok(SendOutcome::Unauthorized);
+        let landed = response.get_uri().to_string();
+        return Ok(SendOutcome::Unauthorized(
+            (!same_request_origin(url, &landed)).then_some(landed),
+        ));
     }
     if !status.is_success() {
         return Ok(SendOutcome::Failed(HttpFailure::from_status(
@@ -583,39 +614,43 @@ fn send_ureq(
         .map(|header| header.as_ref().to_owned())
         .collect::<Vec<_>>();
     let host = auth::credential_host(url);
+    let attempt = Attempt {
+        method,
+        url,
+        body,
+        reach,
+    };
 
-    let mut sent_auth = has_authorization(&header_lines);
-    if !sent_auth && let Some(known_host) = host.as_deref() {
-        // auth failure gets 404 instead of 401
-        // our own credential has to come before the configured one
-        let own = auth::cached_http_credential(known_host).or_else(|| {
-            extra_header::for_url(url, reach)
-                .iter()
-                .any(ExtraHeader::is_authorization)
-                .then(|| auth::token_or_netrc_credential(known_host))?
-        });
+    if let Some(known_host) = host.as_deref() {
+        // the one the repo took before goes in place of any gix carries,
+        // from the url's userinfo, which the repo may have refused
+        let taken = auth::cached_http_credential(&repo_url(url));
+        let own = if has_authorization(&header_lines) {
+            taken
+        } else {
+            // auth failure gets 404 instead of 401
+            // our own credential has to come before the configured one
+            taken.or_else(|| {
+                extra_header::for_url(url, reach)
+                    .iter()
+                    .any(ExtraHeader::is_authorization)
+                    .then(|| auth::token_or_netrc_credential(known_host))?
+            })
+        };
         if let Some(cred) = own.as_ref() {
+            header_lines.retain(|header| !is_authorization_header(header));
             header_lines.push(format!("Authorization: {}", cred.authorization()));
         }
-        sent_auth = own.is_some();
     }
 
-    match send_once(agent, method, url, &header_lines, body, reach)? {
+    match send_once(agent, attempt, &header_lines)? {
         SendOutcome::Response(response) => Ok(ok_response(response)),
         SendOutcome::Failed(failure) => Ok(failed_response(failure)),
-        SendOutcome::Unauthorized => {
-            retry_with_auth(
-                agent,
-                Attempt {
-                    method,
-                    url,
-                    body,
-                    reach,
-                },
-                header_lines,
-                host.as_deref(),
-                sent_auth,
-            )
+        SendOutcome::Unauthorized(Some(landed)) => {
+            Ok(failed_response(HttpFailure::redirected_login(url, &landed)))
+        },
+        SendOutcome::Unauthorized(None) => {
+            retry_with_auth(agent, attempt, header_lines, host.as_deref())
         },
     }
 }
@@ -628,32 +663,93 @@ struct Attempt<'a> {
     reach:  Reach,
 }
 
+/// a request that got a 401, sent again with each credential the ladder
+/// finds for its repo in turn, in place of any it carried, until one is
+/// taken: what it carried, the url's own or one an earlier request took,
+/// may not be the one this repo takes. None is sent twice, so it ends; and
+/// none crosses hosts, as a 401 a redirect landed at names that host
+/// instead. tack never calls `git credential reject`, so a helper's store
+/// is left as it is, and only this run stops offering what was refused
 fn retry_with_auth(
     agent: &'static Agent,
     attempt: Attempt<'_>,
     mut header_lines: Vec<String>,
     host: Option<&str>,
-    sent_auth: bool,
 ) -> Result<UreqResponse, HttpError> {
-    let label = host.unwrap_or("the remote");
-    let resolved = host
-        .filter(|_| !sent_auth)
-        .and_then(auth::resolve_http_credential);
-    let Some(cred) = resolved else {
-        return Ok(failed_response(HttpFailure::no_usable_credential(label)));
+    // the host and port asked, as a host may serve each port its own way
+    let label = host_label(attempt.url);
+    let mut refused = header_lines
+        .iter()
+        .filter(|header| is_authorization_header(header))
+        .filter_map(|header| header.split_once(':'))
+        .map(|(_, value)| value.trim().to_owned())
+        .collect::<Vec<_>>();
+    header_lines.retain(|header| !is_authorization_header(header));
+    let named = repo_url(attempt.url);
+    let repo = named.as_str();
+    let Some(known_host) = host else {
+        return Ok(failed_response(HttpFailure::no_usable_credential(&label)));
     };
-    header_lines.push(format!("Authorization: {}", cred.authorization()));
-    match send_once(
-        agent,
-        attempt.method,
-        attempt.url,
-        &header_lines,
-        attempt.body,
-        attempt.reach,
-    )? {
-        SendOutcome::Response(response) => Ok(ok_response(response)),
-        SendOutcome::Failed(failure) => Ok(failed_response(failure)),
-        SendOutcome::Unauthorized => Ok(failed_response(HttpFailure::no_usable_credential(label))),
+    for cred in auth::retry_credentials(known_host, repo) {
+        if refused.iter().any(|sent| sent == cred.authorization()) {
+            continue;
+        }
+        let mut lines = header_lines.clone();
+        lines.push(format!("Authorization: {}", cred.authorization()));
+        match send_once(agent, attempt, &lines)? {
+            SendOutcome::Response(response) => {
+                auth::settle_http_credential(repo, Some(cred));
+                return Ok(ok_response(response));
+            },
+            // taken, though the request failed otherwise
+            SendOutcome::Failed(failure) => {
+                auth::settle_http_credential(repo, Some(cred));
+                return Ok(failed_response(failure));
+            },
+            SendOutcome::Unauthorized(Some(landed)) => {
+                return Ok(failed_response(HttpFailure::redirected_login(
+                    attempt.url,
+                    &landed,
+                )));
+            },
+            SendOutcome::Unauthorized(None) => refused.push(cred.authorization().to_owned()),
+        }
+    }
+    auth::settle_http_credential(repo, None);
+    Ok(failed_response(HttpFailure::no_usable_credential(&label)))
+}
+
+/// a url's host and any port, as a message names the host that answered
+fn host_label(url: &str) -> String {
+    let parsed = url.parse::<Uri>().ok();
+    let host = parsed.as_ref().and_then(Uri::host);
+    match (host, parsed.as_ref().and_then(Uri::port_u16)) {
+        (Some(name), Some(port)) => format!("{name}:{port}"),
+        (Some(name), None) => name.to_owned(),
+        (None, _) => without_userinfo(url),
+    }
+}
+
+/// the repo a smart-http request is for, as git names it to its credential
+/// helpers: its url without the service's own path and query, and without
+/// a password of its own, which a helper would hand straight back, though
+/// it's the one just refused; a username stays, as a helper may key by it
+fn repo_url(url: &str) -> String {
+    let path = url.split_once('?').map_or(url, |(path, _)| path);
+    let repo = ["/info/refs", "/git-upload-pack", "/git-receive-pack"]
+        .into_iter()
+        .find_map(|service| path.strip_suffix(service))
+        .unwrap_or(path);
+    let Some((scheme, rest)) = repo.split_once("://") else {
+        return repo.to_owned();
+    };
+    let (authority, tail) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
+    match authority.rsplit_once('@') {
+        Some((userinfo, host)) => {
+            let user = userinfo.split_once(':').map_or(userinfo, |(user, _)| user);
+            format!("{scheme}://{user}@{host}{tail}")
+        },
+        None => repo.to_owned(),
     }
 }
 
