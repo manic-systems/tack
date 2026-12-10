@@ -12,6 +12,7 @@ use std::{
         BTreeSet,
     },
     mem,
+    path::Path,
 };
 
 use misstep::Result;
@@ -29,7 +30,10 @@ use self::{
         Entry,
         Identity,
     },
-    reporting::build_report,
+    reporting::{
+        TakenNames,
+        build_report,
+    },
     scan::{
         FollowPolicy,
         FollowedInput,
@@ -39,6 +43,10 @@ use self::{
         ScanTarget,
         SourceRef,
     },
+};
+use super::local::{
+    self,
+    PinSource,
 };
 use crate::{
     dispatcher,
@@ -102,6 +110,8 @@ struct TargetPin {
     /// [`None`] for a pin with no lock entry, which dedup never fetches
     source:        Option<SourceRef>,
     submodules:    bool,
+    /// the directory of the source its flake and `.tack` sit in
+    dir:           Option<String>,
     pin_type:      PinType,
     omit:          OmitPolicy,
     follow:        FollowPolicy,
@@ -118,6 +128,7 @@ impl TargetPin {
         input: &pins::Input,
         expanded: &str,
         node: Option<&LockedNode>,
+        source: Option<SourceRef>,
         path: Vec<String>,
         omit: OmitPolicy,
         follow: FollowPolicy,
@@ -131,8 +142,9 @@ impl TargetPin {
                 .and_then(LockedNode::source_identity)
                 .map(Identity::from_lock),
             lm: node.and_then(LockedNode::last_modified),
-            source: node.cloned().map(SourceRef::Locked),
+            source,
             submodules: input.submodules,
+            dir: input.dir.clone(),
             pin_type: input.pin_type,
             omit,
             follow,
@@ -140,9 +152,68 @@ impl TargetPin {
     }
 }
 
+/// the project's own pins, each as the copy of its source it pins
+fn top_entries(
+    inputs: &[pins::Input],
+    lock: &LockFile,
+    shorturls: &ShortUrls<'_>,
+) -> Result<BTreeMap<SourceId, Vec<Entry>>> {
+    let top_revs = top_map(inputs, lock, |node| {
+        node.source_identity().map(Identity::from_lock)
+    });
+    let mut groups = BTreeMap::<SourceId, Vec<Entry>>::new();
+    for input in inputs {
+        let expanded = shorturls.expand(&input.url)?;
+        if let Some(id) = SourceId::from_url(&expanded) {
+            let identity = top_revs.get(&input.name).cloned();
+            let lm = lock.get(&input.name).and_then(LockedNode::last_modified);
+            groups.entry(id).or_default().push(Entry {
+                path: vec![],
+                name: input.name.clone(),
+                side: Side::Flake,
+                identity,
+                lm,
+                dir: input.dir.clone(),
+            });
+        }
+    }
+    Ok(groups)
+}
+
+/// where each locked pin's files are read from, as the resolver reads them,
+/// and a warning for each patched pin read unpatched
+fn pin_sources(
+    inputs: &[pins::Input],
+    lock: &LockFile,
+    tack_dir: &Path,
+) -> (BTreeMap<String, SourceRef>, Vec<String>) {
+    let mut unbuilt = Vec::new();
+    let sources = inputs
+        .iter()
+        .filter_map(|input| {
+            let node = lock.get(&input.name)?;
+            let located = local::locate(input, node, lock, tack_dir);
+            if let Some(why) = located.unbuilt {
+                unbuilt.push(format!(
+                    "{}: {why}, so dedup scans its unpatched tree",
+                    input.name
+                ));
+            }
+            let source = match located.source {
+                PinSource::Local(root) => SourceRef::Dir(root),
+                PinSource::Locked(locked) => SourceRef::Locked(locked.clone()),
+            };
+            Some((input.name.clone(), source))
+        })
+        .collect();
+    (sources, unbuilt)
+}
+
 fn target_registry(
     inputs: &[pins::Input],
     lock: &LockFile,
+    sources: &BTreeMap<String, SourceRef>,
+    tack_dir: &Path,
     shorturls: &ShortUrls<'_>,
     omit_inputs: &BTreeSet<String>,
     all_follow: &BTreeMap<String, String>,
@@ -155,6 +226,7 @@ fn target_registry(
                 input,
                 &expanded,
                 lock.get(&input.name),
+                sources.get(&input.name).cloned(),
                 vec![input.name.clone()],
                 OmitPolicy::for_input(omit_inputs, input),
                 FollowPolicy::for_input(all_follow, input),
@@ -175,8 +247,10 @@ fn target_registry(
             identity:      SourceId::from_locked(node),
             lock_identity: node.source_identity().map(Identity::from_lock),
             lm:            node.last_modified(),
-            source:        Some(SourceRef::Locked(node.clone())),
+            source:        Some(SourceRef::of_locked(node, Some(tack_dir))),
             submodules:    false,
+            // the resolver's autoPin evaluates the source's top
+            dir:           None,
             pin_type:      PinType::Flake,
             omit:          OmitPolicy::synthetic(omit_inputs),
             follow:        FollowPolicy::synthetic(all_follow, name),
@@ -242,6 +316,7 @@ fn queue_followed(
             side:     followed.side,
             identity: follow_target.lock_identity.clone(),
             lm:       follow_target.lm,
+            dir:      follow_target.dir.clone(),
         });
     }
     let Some(ref source) = follow_target.source else {
@@ -252,6 +327,7 @@ fn queue_followed(
             path:       follow_target.path.clone(),
             source:     source.clone(),
             submodules: follow_target.submodules,
+            dir:        follow_target.dir.clone(),
             pin_type:   follow_target.pin_type,
             omit:       follow_target.omit.clone(),
             follow:     follow_target.follow.clone(),
@@ -475,26 +551,22 @@ fn dedup_report_inner(project: &Project, emit_diagnostics: bool) -> Result<Dedup
         .filter(|&(_, target)| !is_pending(target))
         .map(|(alias, target)| (alias.clone(), target.clone()))
         .collect::<BTreeMap<_, _>>();
-    let top_revs = top_map(&inputs, &lock, |node| {
-        node.source_identity().map(Identity::from_lock)
-    });
-    let targets = target_registry(&inputs, &lock, &shorturls, &omit_inputs, &scan_follow)?;
-    let mut groups = BTreeMap::<SourceId, Vec<Entry>>::new();
-
-    for input in &inputs {
-        let expanded = shorturls.expand(&input.url)?;
-        if let Some(id) = SourceId::from_url(&expanded) {
-            let identity = top_revs.get(&input.name).cloned();
-            let lm = lock.get(&input.name).and_then(LockedNode::last_modified);
-            groups.entry(id).or_default().push(Entry {
-                path: vec![],
-                name: input.name.clone(),
-                side: Side::Flake,
-                identity,
-                lm,
-            });
+    let (sources, unbuilt) = pin_sources(&inputs, &lock, project.dir());
+    if emit_diagnostics {
+        for warning in &unbuilt {
+            eprintln!("tack: {}", render::printable(warning));
         }
     }
+    let targets = target_registry(
+        &inputs,
+        &lock,
+        &sources,
+        project.dir(),
+        &shorturls,
+        &omit_inputs,
+        &scan_follow,
+    )?;
+    let mut groups = top_entries(&inputs, &lock, &shorturls)?;
 
     let frontier = inputs
         .iter()
@@ -502,11 +574,11 @@ fn dedup_report_inner(project: &Project, emit_diagnostics: bool) -> Result<Dedup
             if input.pin_type == PinType::Fixed {
                 return None;
             }
-            let node = lock.get(&input.name)?;
             Some(ScanTarget {
                 path:       vec![input.name.clone()],
-                source:     SourceRef::Locked(node.clone()),
+                source:     sources.get(&input.name)?.clone(),
                 submodules: input.submodules,
+                dir:        input.dir.clone(),
                 pin_type:   input.pin_type,
                 omit:       OmitPolicy::for_input(&omit_inputs, input),
                 follow:     FollowPolicy::for_input(&scan_follow, input),
@@ -548,5 +620,35 @@ fn dedup_report_inner(project: &Project, emit_diagnostics: bool) -> Result<Dedup
             );
         }
     }
-    Ok(build_report(&groups, &all_follow, &compares))
+    let taken = taken_names(&doc, &inputs, &lock, &shorturls, &all_follow)?;
+    Ok(build_report(&groups, &all_follow, &taken, &compares))
+}
+
+/// the names a row onto another source mustn't take: the pins, the
+/// top-level follows, which may lead anywhere, and the locked auto pins
+fn taken_names(
+    doc: &pins::PinsDoc,
+    inputs: &[pins::Input],
+    lock: &LockFile,
+    shorturls: &ShortUrls<'_>,
+    all_follow: &BTreeMap<String, String>,
+) -> Result<TakenNames> {
+    let mut taken = doc
+        .top_follows()?
+        .keys()
+        .map(|name| (name.clone(), None))
+        .collect::<TakenNames>();
+    for target in all_follow.values() {
+        if let Some(node) = lock.get(target) {
+            taken.insert(target.clone(), SourceId::from_locked(node));
+        }
+    }
+    for input in inputs {
+        let held = lock
+            .get(&input.name)
+            .and_then(SourceId::from_locked)
+            .or_else(|| SourceId::from_url(&shorturls.expand(&input.url).ok()?));
+        taken.insert(input.name.clone(), held);
+    }
+    Ok(taken)
 }

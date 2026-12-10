@@ -8,11 +8,7 @@ use std::{
         BTreeSet,
         HashSet,
     },
-    fs,
-    io::{
-        self,
-        ErrorKind,
-    },
+    path::Path,
 };
 
 use misstep::{
@@ -22,6 +18,10 @@ use misstep::{
 
 use super::{
     Selection,
+    local::{
+        self,
+        PinSource,
+    },
     select,
 };
 use crate::{
@@ -51,7 +51,7 @@ use crate::{
 const TREE_IN_FLIGHT: usize = 16;
 /// real locks nest a handful of levels, so this only stops hostile chains
 /// before the recursive walk and view exhaust a worker's stack
-const MAX_DEPTH: usize = 64;
+pub(super) const MAX_DEPTH: usize = 64;
 
 pub fn tree(project: &Project, selection: Selection<'_>) -> Result<TreeReport> {
     let doc = project.load_pins()?;
@@ -61,14 +61,14 @@ pub fn tree(project: &Project, selection: Selection<'_>) -> Result<TreeReport> {
     let lock = project.load_lock()?;
     let selected = select(&doc, &all, selection)?;
     let trees = dispatcher::ordered(selected, TREE_IN_FLIGHT, |_, input| {
-        pin_tree(input, &all_follow, &omit_inputs, &lock)
+        pin_tree(input, &all_follow, &omit_inputs, &lock, project.dir())
     });
 
     let mut warnings = Vec::new();
     let pins = trees
         .into_iter()
-        .map(|(pin, warning)| {
-            warnings.extend(warning);
+        .map(|(pin, pin_warnings)| {
+            warnings.extend(pin_warnings);
             pin
         })
         .collect::<Vec<_>>();
@@ -94,7 +94,8 @@ fn pin_tree(
     all_follow: &BTreeMap<String, String>,
     omit_inputs: &BTreeSet<String>,
     lock: &LockFile,
-) -> (PinTree, Option<String>) {
+    tack_dir: &Path,
+) -> (PinTree, Vec<String>) {
     let locked = lock.get(&input.name);
     let mut tree = PinTree {
         name:   input.name.clone(),
@@ -107,76 +108,62 @@ fn pin_tree(
         inputs: Vec::new(),
     };
     let Some(node) = locked else {
-        return (tree, None);
+        return (tree, Vec::new());
     };
     if input.pin_type != PinType::Flake {
-        return (tree, None);
+        return (tree, Vec::new());
     }
     let path = input.dir.as_deref().map_or_else(
         || "flake.lock".to_owned(),
         |subdir| format!("{subdir}/flake.lock"),
     );
-    let parsed = patched_file(lock, &input.name, &path)
-        .and_then(|found| {
-            found.map_or_else(|| fetch::locked_file(node, &path), |raw| Ok(Some(raw)))
+    let located = local::locate(input, node, lock, tack_dir);
+    let mut warnings = Vec::new();
+    if let Some(unbuilt) = located.unbuilt {
+        warnings.push(format!(
+            "{}: {unbuilt}, so this shows its unpatched flake.lock",
+            input.name
+        ));
+    }
+    let parsed = match located.source {
+        PinSource::Local(root) => {
+            local::read_in_tree(&root, &path)
+                .with_context(|| format!("read {path} in {}", root.display()))
+                .erase()
+        },
+        PinSource::Locked(locked_node) => fetch::locked_file(locked_node, &path),
+    }
+    .and_then(|raw| {
+        raw.map(|body| {
+            FlakeLock::parse(&body)
+                .with_context(|| format!("parse {path}"))
+                .erase()
         })
-        .and_then(|raw| {
-            raw.map(|body| {
-                FlakeLock::parse(&body)
-                    .with_context(|| format!("parse {path}"))
-                    .erase()
-            })
-            .transpose()
-        });
+        .transpose()
+    });
     let flake_lock = match parsed {
         Ok(Some(flake_lock)) => flake_lock,
-        Ok(None) => return (tree, None),
+        Ok(None) => return (tree, warnings),
         Err(err) => {
-            let warning = format!(
+            warnings.push(format!(
                 "{}: could not read its flake.lock: {}",
                 input.name,
                 fetch::report_line(&err)
-            );
-            return (tree, Some(warning));
+            ));
+            return (tree, warnings);
         },
     };
 
     let wiring = Wiring::for_pin(input, all_follow, omit_inputs);
     let mut walk = Walk::new(&flake_lock, wiring);
     tree.inputs = walk.inputs(flake_lock.root(), 0);
-    let warning = walk.truncated.then(|| {
-        format!(
+    if walk.truncated {
+        warnings.push(format!(
             "{}: flake.lock nests inputs deeper than {MAX_DEPTH} levels, deeper ones are not shown",
             input.name
-        )
-    });
-    (tree, warning)
-}
-
-/// [`None`] when the pin is unpatched or its patched tree is not in this store
-fn patched_file(lock: &LockFile, name: &str, path: &str) -> Result<Option<String>> {
-    let Some(tree) = lock.patched(name).filter(|tree| tree.path.exists()) else {
-        return Ok(None);
-    };
-    // a symlink in the tree is followed only while it stays inside it
-    let read = tree.path.as_path().canonicalize().and_then(|root| {
-        let file = root.join(path).canonicalize()?;
-        if !file.starts_with(&root) {
-            return Err(io::Error::other(format!(
-                "{path} links outside the patched tree"
-            )));
-        }
-        fs::read_to_string(file)
-    });
-    match read {
-        Ok(body) => Ok(Some(body)),
-        Err(err) if err.kind() == ErrorKind::NotFound => Ok(None),
-        Err(err) => {
-            Err(err)
-                .with_context(|| format!("read patched {path}"))
-                .erase()
-        },
+        ));
     }
+    (tree, warnings)
 }
 
 /// the resolver applies a pin's own follows on its first level only, and
@@ -248,6 +235,14 @@ impl<'a> Wiring<'a> {
     }
 }
 
+/// where a follows path leads
+enum Reached<'a> {
+    Node(&'a str),
+    /// a pin, or an input of one, a follow rule rewired a step to
+    Pin(String),
+    Omitted,
+}
+
 struct Walk<'a> {
     flake_lock: &'a FlakeLock,
     wiring:     Wiring<'a>,
@@ -281,7 +276,15 @@ impl<'a> Walk<'a> {
                     TreeTarget::Omitted
                 } else {
                     match *input {
-                        FlakeInputRef::Follows(ref path) => TreeTarget::FollowsInput(path.clone()),
+                        FlakeInputRef::Follows(ref path) => {
+                            match self.follow(path, 0) {
+                                Some(Reached::Pin(pin)) => TreeTarget::FollowsPin(pin),
+                                Some(Reached::Omitted) => TreeTarget::Omitted,
+                                Some(Reached::Node(_)) | None => {
+                                    TreeTarget::FollowsInput(path.clone())
+                                },
+                            }
+                        },
                         FlakeInputRef::Node(ref child) => self.node(child, depth + 1)?,
                     }
                 };
@@ -291,6 +294,44 @@ impl<'a> Walk<'a> {
                 })
             })
             .collect()
+    }
+
+    /// where a lock follows path leads once the pin's wiring applies: as in
+    /// the resolver, it starts at the root's inputs as wired at the first
+    /// level, then each step takes the wired input of where it got to.
+    /// [`None`] at a dead end, a placeholder, or a loop of follows paths
+    fn follow(&self, path: &[String], hops: usize) -> Option<Reached<'a>> {
+        if hops > MAX_DEPTH {
+            return None;
+        }
+        let flake_lock = self.flake_lock;
+        let mut at = Reached::Node(flake_lock.root());
+        for (depth, step) in path.iter().enumerate() {
+            let node = match at {
+                Reached::Node(node) => node,
+                Reached::Pin(pin) => {
+                    return Some(Reached::Pin(format!("{pin}/{}", path[depth..].join("/"))));
+                },
+                Reached::Omitted => return None,
+            };
+            if let Some(pin) = self.wiring.target(step, depth) {
+                at = Reached::Pin(pin.to_owned());
+                continue;
+            }
+            let (_, input) = flake_lock.inputs(node).find(|&(name, _)| name == step)?;
+            if flake_lock.ref_is_placeholder(input) {
+                return None;
+            }
+            at = if self.wiring.omits(step, depth) {
+                Reached::Omitted
+            } else {
+                match *input {
+                    FlakeInputRef::Follows(ref nested) => self.follow(nested, hops + 1)?,
+                    FlakeInputRef::Node(ref child) => Reached::Node(child),
+                }
+            };
+        }
+        Some(at)
     }
 
     fn node(&mut self, node: &'a str, depth: usize) -> Option<TreeTarget> {

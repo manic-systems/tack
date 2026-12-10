@@ -35,6 +35,7 @@ fn entry(path: &[&str], name: &str, rev: &str, lm: Option<u64>) -> Entry {
             value: rev.to_owned(),
         }),
         lm,
+        dir: None,
     }
 }
 

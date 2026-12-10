@@ -5,7 +5,6 @@ use std::{
         BTreeMap,
         BTreeSet,
     },
-    fs,
     path::{
         Path,
         PathBuf,
@@ -15,7 +14,11 @@ use std::{
 use misstep::Result;
 
 use super::{
-    super::tolerate,
+    super::{
+        local,
+        tolerate,
+        tree,
+    },
     TargetPin,
     model::{
         Entry,
@@ -50,7 +53,8 @@ use crate::{
     },
 };
 
-const MAX_WALK_DEPTH: usize = 128;
+/// tree's cap, so the two stop at the same depth
+const MAX_WALK_DEPTH: usize = tree::MAX_DEPTH;
 
 pub(super) struct Finding {
     pub identity: SourceId,
@@ -84,8 +88,10 @@ pub(super) struct ScanTarget {
     pub path:       Vec<String>,
     pub source:     SourceRef,
     pub submodules: bool,
-    /// how the pin is consumed: a fetch drill-in always receives policy, a
-    /// flake pin only under the publishing contract (recomposable upstream)
+    /// the directory of `source` the pin's flake and `.tack` sit in
+    pub dir:        Option<String>,
+    /// how the pin is consumed: policy crosses into a fetch or flake pin
+    /// only when its upstream is recomposable, as the resolver gates it
     pub pin_type:   PinType,
     pub omit:       OmitPolicy,
     pub follow:     FollowPolicy,
@@ -413,18 +419,24 @@ fn child_path(path: &[String], name: &str) -> Vec<String> {
 impl ScanTarget {
     pub(super) fn key(&self) -> String {
         let source = self.source.key();
-        SourceRef::tagged_key("scan", &[
-            source.as_str(),
-            if self.submodules { "1" } else { "0" },
-        ])
+        let mut parts = vec![source.as_str(), if self.submodules { "1" } else { "0" }];
+        parts.extend(self.dir.as_deref());
+        SourceRef::tagged_key("scan", &parts)
     }
 
     pub(super) fn load_documents(&self) -> Result<LoadedDocuments> {
         let mut probe_diagnostics = Vec::new();
+        let dir = self.dir.as_deref();
+        if let SourceRef::Dir(ref root) = self.source {
+            return Ok(LoadedDocuments {
+                documents:   ScanDocuments::from_local(root, dir),
+                diagnostics: probe_diagnostics,
+            });
+        }
         if let SourceRef::Locked(ref node) = self.source {
-            let probe = RawProbe::documents(node, &self.path);
+            let probe = RawProbe::documents(node, &self.path, dir);
             probe_diagnostics.extend(probe.diagnostics);
-            if let Some(documents) = probe.documents.or_else(|| ScanDocuments::sparse(node)) {
+            if let Some(documents) = probe.documents.or_else(|| ScanDocuments::sparse(node, dir)) {
                 return Ok(LoadedDocuments {
                     documents,
                     diagnostics: probe_diagnostics,
@@ -442,7 +454,7 @@ impl ScanTarget {
         let tmp = tempfile::tempdir()?;
         let root = self.fetch_tree(tmp.path())?;
         Ok(LoadedDocuments {
-            documents:   ScanDocuments::from_tree(&root),
+            documents:   ScanDocuments::from_tree(&root, dir),
             diagnostics: probe_diagnostics,
         })
     }
@@ -450,6 +462,7 @@ impl ScanTarget {
     fn fetch_tree(&self, dir: &Path) -> Result<PathBuf> {
         match self.source {
             SourceRef::Locked(ref node) => fetch::fetch_locked_tree_into(node, dir),
+            SourceRef::Dir(ref root) => Ok(root.clone()),
             SourceRef::Url(ref url) => {
                 let source = url.parse::<Source>()?;
                 fetch::fetch_tree_into(&source, self.submodules, dir)
@@ -462,9 +475,21 @@ impl ScanTarget {
 pub(super) enum SourceRef {
     Locked(LockedNode),
     Url(String),
+    /// a tree the resolver reads from disk: a patched tree, or a path pin's
+    /// directory
+    Dir(PathBuf),
 }
 
 impl SourceRef {
+    /// a path node's directory, which a relative path finds from the
+    /// `.tack` of the project locking it, as the resolver does; none for a
+    /// relative path in a project that isn't on disk
+    pub(super) fn of_locked(node: &LockedNode, tack_dir: Option<&Path>) -> Self {
+        local::path_pin_root(node, tack_dir.unwrap_or_else(|| Path::new("")))
+            .filter(|root| tack_dir.is_some() || root.is_absolute())
+            .map_or_else(|| Self::Locked(node.clone()), Self::Dir)
+    }
+
     pub(super) fn key(&self) -> String {
         match *self {
             Self::Locked(ref node) => {
@@ -482,6 +507,7 @@ impl SourceRef {
                 )
             },
             Self::Url(ref url) => Self::tagged_key("url", &[url]),
+            Self::Dir(ref root) => Self::tagged_key("dir", &[&root.to_string_lossy()]),
         }
     }
 
@@ -501,6 +527,9 @@ pub(super) struct ScanDocuments {
     flake_lock: Option<String>,
     tack_pins:  Option<String>,
     tack_lock:  Option<String>,
+    /// where the documents' `.tack` is on disk, which its relative path pins
+    /// are relative to
+    tack_dir:   Option<PathBuf>,
 }
 
 pub(super) struct LoadedDocuments {
@@ -524,22 +553,32 @@ impl RawProbeOutcome {
     }
 }
 
+/// `file` of the flake in `dir` of a tree
+fn in_dir(dir: Option<&str>, file: ScanFile) -> String {
+    dir.map_or_else(
+        || file.as_path().to_owned(),
+        |subdir| format!("{subdir}/{}", file.as_path()),
+    )
+}
+
 struct RawProbe<'a> {
     forge: Forge,
     rev:   &'a str,
+    dir:   Option<&'a str>,
 }
 
 impl<'a> RawProbe<'a> {
-    fn from_locked(node: &'a LockedNode) -> Option<Self> {
+    fn from_locked(node: &'a LockedNode, dir: Option<&'a str>) -> Option<Self> {
         Some(Self {
             forge: Forge::from_locked(node)?,
-            rev:   node.forge_rev()?,
+            rev: node.forge_rev()?,
+            dir,
         })
     }
 
     /// non-authoritative misses fall back to clone scanning
-    fn documents(node: &'a LockedNode, path: &[String]) -> RawProbeOutcome {
-        let Some(probe) = Self::from_locked(node) else {
+    fn documents(node: &'a LockedNode, path: &[String], dir: Option<&'a str>) -> RawProbeOutcome {
+        let Some(probe) = Self::from_locked(node, dir) else {
             return RawProbeOutcome::empty();
         };
         probe.probe_documents(path)
@@ -558,6 +597,7 @@ impl<'a> RawProbe<'a> {
             flake_lock: probe(ScanFile::FlakeLock),
             tack_pins:  probe(ScanFile::TackPins),
             tack_lock:  probe(ScanFile::TackLock),
+            tack_dir:   None,
         };
         let all_missing = documents.flake_lock.is_none()
             && documents.tack_pins.is_none()
@@ -588,7 +628,7 @@ impl<'a> RawProbe<'a> {
     }
 
     fn fetch(&self, file: ScanFile) -> Result<String, FetchError> {
-        fetch::forge_raw_file(&self.forge, self.rev, file.as_path())
+        fetch::forge_raw_file(&self.forge, self.rev, &in_dir(self.dir, file))
     }
 }
 
@@ -598,37 +638,49 @@ impl ScanDocuments {
             flake_lock: None,
             tack_pins:  None,
             tack_lock:  None,
+            tack_dir:   None,
         }
     }
 
-    fn sparse(node: &LockedNode) -> Option<Self> {
+    fn sparse(node: &LockedNode, dir: Option<&str>) -> Option<Self> {
         let files = [ScanFile::FlakeLock, ScanFile::TackPins, ScanFile::TackLock];
-        let paths = files.map(ScanFile::as_path);
-        let mut contents = fetch::fetch_locked_scan_files(node, &paths)
-            .ok()??
-            .into_iter();
+        let paths = files.map(|file| in_dir(dir, file));
+        let mut contents =
+            fetch::fetch_locked_scan_files(node, &paths.each_ref().map(String::as_str))
+                .ok()??
+                .into_iter();
         Some(Self {
             flake_lock: contents.next()?,
             tack_pins:  contents.next()?,
             tack_lock:  contents.next()?,
+            tack_dir:   None,
         })
     }
 
-    fn from_tree(root: &Path) -> Self {
-        let Ok(tree_root) = root.canonicalize() else {
-            return Self::empty();
-        };
-        let read = |file: &str| {
-            let path = tree_root.join(file).canonicalize().ok()?;
-            if !path.starts_with(&tree_root) {
-                return None;
-            }
-            fs::read_to_string(path).ok()
-        };
+    /// the files of the flake in `dir` of the tree at `root`, none from
+    /// outside the tree
+    fn from_tree(root: &Path, dir: Option<&str>) -> Self {
+        let read = |file| local::read_in_tree(root, &in_dir(dir, file)).ok().flatten();
         Self {
-            flake_lock: read("flake.lock"),
-            tack_pins:  read(".tack/pins.toml"),
-            tack_lock:  read(".tack/pins.lock.json"),
+            flake_lock: read(ScanFile::FlakeLock),
+            tack_pins:  read(ScanFile::TackPins),
+            tack_lock:  read(ScanFile::TackLock),
+            tack_dir:   None,
+        }
+    }
+
+    /// a node this doc's tack lock pins, whose relative path is relative to
+    /// its `.tack`
+    fn source_of(&self, node: &LockedNode) -> SourceRef {
+        SourceRef::of_locked(node, self.tack_dir.as_deref())
+    }
+
+    /// [`Self::from_tree`] of a tree that stays on disk
+    fn from_local(root: &Path, dir: Option<&str>) -> Self {
+        let flake_dir = dir.map_or_else(|| root.to_owned(), |subdir| root.join(subdir));
+        Self {
+            tack_dir: Some(flake_dir.join(".tack")),
+            ..Self::from_tree(root, dir)
         }
     }
 
@@ -753,6 +805,7 @@ impl ScanDocuments {
                     side:     Side::Flake,
                     identity: locked.source_identity().map(Identity::from_lock),
                     lm:       locked.last_modified(),
+                    dir:      locked.dir().map(str::to_owned),
                 },
             });
         }
@@ -844,13 +897,16 @@ impl ScanDocuments {
                         &tinp.name,
                     );
                     Self::record_tack_finding(path, tinp, &expanded, &tlock, findings);
+                    let locked = tlock.get(&tinp.name);
+                    let source = locked.map(|node| self.source_of(node));
                     if referenced.contains(&tinp.name) {
                         registry.push((
                             format!("{namespace}::{}", tinp.name),
                             Registration::Pin(Box::new(TargetPin::declared(
                                 tinp,
                                 &expanded,
-                                tlock.get(&tinp.name),
+                                locked,
+                                source.clone(),
                                 child_path(path, &tinp.name),
                                 child_omit.clone(),
                                 child_follow.clone(),
@@ -861,7 +917,7 @@ impl ScanDocuments {
                         path,
                         tinp,
                         expanded,
-                        &tlock,
+                        source,
                         child_omit,
                         child_follow,
                         transitive,
@@ -869,7 +925,7 @@ impl ScanDocuments {
                 },
             }
         }
-        Self::register_doc_targets(&tinputs, &tlock, &context, &referenced, followed, registry);
+        self.register_doc_targets(&tinputs, &tlock, &context, &referenced, followed, registry);
     }
 
     fn doc_tables(
@@ -904,6 +960,7 @@ impl ScanDocuments {
     /// the pins this doc's follows can name, including lock-only ones the
     /// resolver's autoPin synthesises
     fn register_doc_targets(
+        &self,
         tinputs: &[pins::Input],
         tlock: &lock::LockFile,
         context: &DocContext<'_>,
@@ -935,8 +992,10 @@ impl ScanDocuments {
                     identity:      SourceId::from_locked(node),
                     lock_identity: node.source_identity().map(Identity::from_lock),
                     lm:            node.last_modified(),
-                    source:        Some(SourceRef::Locked(node.clone())),
+                    source:        Some(self.source_of(node)),
                     submodules:    false,
+                    // the resolver's autoPin evaluates the source's top
+                    dir:           None,
                     pin_type:      PinType::Flake,
                     omit:          context.omit.descend(
                         context.doc_omit,
@@ -991,6 +1050,7 @@ impl ScanDocuments {
                         .and_then(LockedNode::source_identity)
                         .map(Identity::from_lock),
                     lm:       node.and_then(LockedNode::last_modified),
+                    dir:      input.dir.clone(),
                 },
             });
         }
@@ -1000,7 +1060,7 @@ impl ScanDocuments {
         path: &[String],
         input: &pins::Input,
         expanded: String,
-        lock: &lock::LockFile,
+        locked: Option<SourceRef>,
         omit: OmitPolicy,
         follow: FollowPolicy,
         transitive: &mut Vec<ScanTarget>,
@@ -1008,16 +1068,16 @@ impl ScanDocuments {
         if input.pin_type == PinType::Fixed {
             return;
         }
-        let locked = lock.get(&input.name).cloned();
         if input.tag.is_some() && locked.is_none() {
             return;
         }
         let next = child_path(path, &input.name);
-        let source = locked.map_or(SourceRef::Url(expanded), SourceRef::Locked);
+        let source = locked.unwrap_or(SourceRef::Url(expanded));
         transitive.push(ScanTarget {
             path: next,
             source,
             submodules: input.submodules,
+            dir: input.dir.clone(),
             pin_type: input.pin_type,
             omit,
             follow,

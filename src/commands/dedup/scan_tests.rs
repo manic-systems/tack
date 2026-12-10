@@ -1,10 +1,19 @@
 // SPDX-License-Identifier: EUPL-1.2
 
+use std::{
+    collections::BTreeSet,
+    fs,
+    path::Path,
+};
+
 use super::{
+    super::super::tree,
     FollowPolicy,
     InputDecision,
     OmitPolicy,
     ScanDocuments,
+    ScanTarget,
+    SourceRef,
     decide_input,
 };
 use crate::pins::{
@@ -48,6 +57,7 @@ fn scan_flake(raw: &str, omit: &OmitPolicy, follow: &FollowPolicy) -> super::Sca
         flake_lock: Some(raw.to_owned()),
         tack_pins:  None,
         tack_lock:  None,
+        tack_dir:   None,
     }
     .scan(&["top".to_owned()], omit, follow, PinType::Flake)
 }
@@ -176,6 +186,7 @@ fn inherited_follow_is_immune_to_nested_exclusion() {
                 .to_owned(),
         ),
         tack_lock:  None,
+        tack_dir:   None,
     }
     .scan(&["top".to_owned()], &omit, &follow, PinType::Fetch);
 
@@ -193,6 +204,7 @@ fn unwired_pin_blocks_inherited_policy() {
         flake_lock: None,
         tack_pins:  Some("[inputs.drop]\nurl = \"github:o/drop\"\n".to_owned()),
         tack_lock:  None,
+        tack_dir:   None,
     };
 
     for pin_type in [PinType::Flake, PinType::Fetch] {
@@ -216,6 +228,7 @@ fn consumer_keep_undoes_nested_omit() {
                 .to_owned(),
         ),
         tack_lock:  None,
+        tack_dir:   None,
     }
     .scan(&["top".to_owned()], &omit, &follow, PinType::Fetch);
 
@@ -237,6 +250,7 @@ fn nested_keep_cannot_undo_consumer_omit() {
                 .to_owned(),
         ),
         tack_lock:  None,
+        tack_dir:   None,
     }
     .scan(&["top".to_owned()], &omit, &follow, PinType::Fetch);
 
@@ -288,4 +302,144 @@ fn input_followed_into_survives_omit() {
         decide_input(&omit, &follow, Side::Flake, "x", true),
         InputDecision::Traverse
     ));
+}
+
+fn write(root: &Path, file: &str, body: &str) {
+    let path = root.join(file);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, body).unwrap();
+}
+
+/// a flake.lock whose one input `u` locks `github:o/u` at `rev`
+fn flake_lock_at(rev: &str) -> String {
+    format!(
+        r#"{{"root":"root","nodes":{{"root":{{"inputs":{{"u":"u"}}}},"u":{{"locked":{{"type":"github","owner":"o","repo":"u","rev":"{rev}"}}}}}}}}"#
+    )
+}
+
+fn revs(result: &super::ScanResult) -> Vec<String> {
+    result
+        .findings
+        .iter()
+        .filter_map(|finding| Some(finding.entry.identity.as_ref()?.value.clone()))
+        .collect()
+}
+
+/// as the resolver does, a pin with a `dir` reads the flake.lock and `.tack`
+/// in that directory, not the source's top
+#[test]
+fn a_pin_in_a_directory_scans_that_flake() {
+    let tmp = tempfile::tempdir().unwrap();
+    write(tmp.path(), "flake.lock", &flake_lock_at("top"));
+    write(
+        tmp.path(),
+        ".tack/pins.toml",
+        "[inputs.top]\nurl = \"github:o/t\"\n",
+    );
+    write(tmp.path(), "sub/flake.lock", &flake_lock_at("sub"));
+    write(
+        tmp.path(),
+        "sub/.tack/pins.toml",
+        "[inputs.sub]\nurl = \"github:o/s\"\n",
+    );
+    let (omit, follow) = policies("[inputs.e]\nurl = \"github:o/e\"\n", &[], &[]);
+
+    let result = ScanDocuments::from_tree(tmp.path(), Some("sub")).scan(
+        &["e".to_owned()],
+        &omit,
+        &follow,
+        PinType::Flake,
+    );
+
+    assert_eq!(revs(&result), ["sub"]);
+    let names = result
+        .findings
+        .iter()
+        .map(|finding| finding.entry.name.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(names, ["u", "sub"]);
+}
+
+#[test]
+fn scans_of_two_directories_of_a_source_are_cached_apart() {
+    let target = |dir: Option<&str>| {
+        ScanTarget {
+            path:       vec!["e".to_owned()],
+            source:     SourceRef::Url("github:o/e".to_owned()),
+            submodules: false,
+            dir:        dir.map(str::to_owned),
+            pin_type:   PinType::Flake,
+            omit:       OmitPolicy::default(),
+            follow:     FollowPolicy::default(),
+            ancestors:  BTreeSet::new(),
+        }
+    };
+    assert_ne!(target(None).key(), target(Some("sub")).key());
+}
+
+/// a tree on disk (a patched tree, a path pin) is read in place, and a
+/// relative path pin of its `.tack` is relative to that `.tack`, as the
+/// resolver reads it
+#[test]
+fn trees_on_disk_are_scanned_in_place() {
+    let tmp = tempfile::tempdir().unwrap();
+    write(tmp.path(), "sub/flake.lock", &flake_lock_at("local"));
+    write(
+        tmp.path(),
+        "sub/.tack/pins.toml",
+        "[inputs.x]\nurl = \"path:../x\"\n",
+    );
+    write(
+        tmp.path(),
+        "sub/.tack/pins.lock.json",
+        r#"{"x": {"type": "path", "path": "../x"}}"#,
+    );
+    let (omit, follow) = policies("[inputs.e]\nurl = \"github:o/e\"\n", &[], &[]);
+    let target = ScanTarget {
+        path:       vec!["e".to_owned()],
+        source:     SourceRef::Dir(tmp.path().to_owned()),
+        submodules: false,
+        dir:        Some("sub".to_owned()),
+        pin_type:   PinType::Flake,
+        omit:       omit.clone(),
+        follow:     follow.clone(),
+        ancestors:  BTreeSet::new(),
+    };
+
+    let loaded = target.load_documents().unwrap();
+    let result = loaded
+        .documents
+        .scan(&["e".to_owned()], &omit, &follow, PinType::Flake);
+
+    // a path pin's identity is its path
+    assert_eq!(revs(&result), ["local", "../x"]);
+    let nested = tmp.path().join("sub/.tack/../x");
+    assert!(matches!(
+        result.transitive[0].source,
+        SourceRef::Dir(ref root) if *root == nested
+    ));
+}
+
+/// dedup walks a flake.lock as deep as tree shows it
+#[test]
+fn deep_chains_stop_where_tree_stops() {
+    let length = tree::MAX_DEPTH * 2;
+    let mut nodes = vec![r#""root":{"inputs":{"next":"n0"}}"#.to_owned()];
+    for link in 0..length {
+        let inputs = if link + 1 < length {
+            format!(r#","inputs":{{"next":"n{}"}}"#, link + 1)
+        } else {
+            String::new()
+        };
+        nodes.push(format!(
+            r#""n{link}":{{"locked":{{"type":"github","owner":"o","repo":"r{link}","rev":"{link}"}}{inputs}}}"#
+        ));
+    }
+    let raw = format!(r#"{{"root":"root","nodes":{{{}}}}}"#, nodes.join(","));
+    let (omit, follow) = policies("[inputs.top]\nurl = \"github:o/top\"\n", &[], &[]);
+
+    let result = scan_flake(&raw, &omit, &follow);
+
+    assert_eq!(result.findings.len(), tree::MAX_DEPTH);
+    assert_eq!(result.diagnostics.len(), 1);
 }

@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: EUPL-1.2
 
+use std::fs;
+
 use serde_json::{
     Map,
     Value,
@@ -117,7 +119,7 @@ fn unknown_lock_types_stay_visible() {
     assert!(matches!(inputs[0].target, TreeTarget::Unknown(ref kind) if kind == "sourcehut"));
 }
 
-fn pin(name: &str) -> pins::Input {
+fn pin_named(name: &str) -> pins::Input {
     pins::Input {
         name:        name.to_owned(),
         url:         format!("github:o/{name}"),
@@ -160,7 +162,7 @@ fn dep_lock() -> FlakeLock {
 
 fn wired(lock: &FlakeLock, target: &str) -> Vec<TreeInput> {
     let all_follow = BTreeMap::from([("dep".to_owned(), target.to_owned())]);
-    let input = pin("p");
+    let input = pin_named("p");
     let omit = BTreeSet::new();
     Walk::new(lock, Wiring::for_pin(&input, &all_follow, &omit)).inputs(lock.root(), 0)
 }
@@ -192,4 +194,183 @@ fn all_follow_onto_a_pin_skips_its_own_inputs() {
         TreeTarget::Locked { .. }
     ));
     assert!(follows(find(children(find(&inputs, "mid")), "dep"), "p"));
+}
+
+fn pin(raw: &str) -> pins::Input {
+    pins::PinsDoc::parse(raw)
+        .unwrap()
+        .inputs()
+        .unwrap()
+        .pop()
+        .unwrap()
+}
+
+/// a flake.lock in `dir` whose one input `u` locks `github:o/<repo>`
+fn write_flake_lock(dir: &Path, repo: &str) {
+    let mut nodes = Map::new();
+    nodes.insert("root".to_owned(), json!({"inputs": {"u": "u"}}));
+    nodes.insert("u".to_owned(), json!({"locked": github(repo)}));
+    let lock = json!({"version": 7_u8, "root": "root", "nodes": nodes});
+    fs::create_dir_all(dir).unwrap();
+    fs::write(dir.join("flake.lock"), lock.to_string()).unwrap();
+}
+
+fn tree_of(input: &pins::Input, raw_lock: &Value, tack_dir: &Path) -> (PinTree, Vec<String>) {
+    let lock = LockFile::parse(&raw_lock.to_string()).unwrap();
+    pin_tree(input, &BTreeMap::new(), &BTreeSet::new(), &lock, tack_dir)
+}
+
+fn urls(inputs: &[TreeInput]) -> Vec<&str> {
+    inputs
+        .iter()
+        .filter_map(|input| {
+            if let TreeTarget::Locked { ref source, .. } = input.target {
+                Some(source.url.as_str())
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+/// the resolver reads a path pin's flake.lock from disk, relative to `.tack`
+#[test]
+fn path_pins_show_their_inputs() {
+    let tmp = tempfile::tempdir().unwrap();
+    write_flake_lock(&tmp.path().join("c/sub"), "u");
+    let input = pin("[inputs.c]\nurl = \"path:./c\"\ndir = \"sub\"\n");
+    let lock = json!({"c": {"type": "path", "path": "../c"}});
+
+    let tack_dir = tmp.path().join(".tack");
+    fs::create_dir_all(&tack_dir).unwrap();
+    let (tree, warnings) = tree_of(&input, &lock, &tack_dir);
+
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert_eq!(urls(&tree.inputs), ["github:o/u"]);
+}
+
+/// a patched pin shows its patched tree's flake.lock, as the resolver
+/// evaluates it, and says so when it can only show the unpatched one
+#[test]
+fn patched_pins_show_their_patched_tree_or_say_why_not() {
+    let tmp = tempfile::tempdir().unwrap();
+    let tack_dir = tmp.path().join(".tack");
+    fs::create_dir_all(&tack_dir).unwrap();
+    write_flake_lock(&tmp.path().join("c"), "unpatched");
+    write_flake_lock(&tmp.path().join("patched"), "patched");
+    let input = pin("[inputs.c]\nurl = \"path:./c\"\npatches = [ \"c.patch\" ]\n");
+    let patched = |path: &Path| {
+        json!({"c": {
+            "type": "path",
+            "path": "../c",
+            "patched": {"path": path, "narHash": "sha256-p", "patches": []},
+        }})
+    };
+
+    let (built, quiet) = tree_of(&input, &patched(&tmp.path().join("patched")), &tack_dir);
+    assert!(quiet.is_empty(), "{quiet:?}");
+    assert_eq!(urls(&built.inputs), ["github:o/patched"]);
+
+    let (unbuilt, warnings) = tree_of(&input, &patched(&tmp.path().join("gone")), &tack_dir);
+    assert_eq!(urls(&unbuilt.inputs), ["github:o/unpatched"]);
+    assert_eq!(warnings.len(), 1);
+    assert!(warnings[0].contains("not in the nix store"), "{warnings:?}");
+}
+
+/// a flake in a directory of a source is another flake than its top, so
+/// its url keeps the `dir` the resolver honours
+#[test]
+fn a_flake_in_a_directory_keeps_it_in_its_url() {
+    let mut in_dir = github("u");
+    in_dir["dir"] = json!("sub2");
+    let mut nodes = Map::new();
+    nodes.insert(
+        "root".to_owned(),
+        json!({"inputs": {"top": "top", "sub": "sub"}}),
+    );
+    nodes.insert("top".to_owned(), json!({"locked": github("u")}));
+    nodes.insert("sub".to_owned(), json!({"locked": in_dir}));
+
+    let (inputs, _) = walk(&flake_lock(&nodes));
+
+    assert_eq!(urls(&inputs), ["github:o/u?dir=sub2", "github:o/u"]);
+}
+
+fn target_of<'a>(inputs: &'a [TreeInput], name: &str) -> &'a TreeTarget {
+    &inputs
+        .iter()
+        .find(|input| input.name == name)
+        .unwrap()
+        .target
+}
+
+/// a lock follows path leads where the resolver wires it: a step a follow
+/// rule rewires leads to that pin, an omitted one to nothing
+#[test]
+fn lock_follows_paths_are_shown_as_wired() {
+    let mut nodes = Map::new();
+    nodes.insert(
+        "root".to_owned(),
+        json!({"inputs": {"u": "u", "m": "m", "v": ["u"], "w": ["m", "x"], "y": ["m"]}}),
+    );
+    nodes.insert("u".to_owned(), json!({"locked": github("u")}));
+    nodes.insert(
+        "m".to_owned(),
+        json!({"locked": github("m"), "inputs": {"x": "x"}}),
+    );
+    nodes.insert("x".to_owned(), json!({"locked": github("x")}));
+    let lock = flake_lock(&nodes);
+    let kept = BTreeSet::new();
+    let wired = |omitted: &[&str]| {
+        Wiring {
+            first:         BTreeMap::from([("u", "b")]),
+            deeper:        BTreeMap::from([("x", "c")]),
+            omitted:       omitted.iter().map(|name| (*name).to_owned()).collect(),
+            kept:          &kept,
+            self_followed: BTreeSet::new(),
+        }
+    };
+
+    let inputs = Walk::new(&lock, wired(&[])).inputs(lock.root(), 0);
+    assert!(matches!(target_of(&inputs, "v"), TreeTarget::FollowsPin(pin) if pin == "b"));
+    assert!(matches!(target_of(&inputs, "w"), TreeTarget::FollowsPin(pin) if pin == "c"));
+    assert!(matches!(target_of(&inputs, "y"), TreeTarget::FollowsInput(path) if path == &["m"]));
+
+    let omitting = Walk::new(&lock, wired(&["m"])).inputs(lock.root(), 0);
+    assert!(matches!(target_of(&omitting, "y"), TreeTarget::Omitted));
+}
+
+/// a top-level follow into a pin's input reaches the pin a follow rule
+/// rewires that input to
+#[test]
+fn top_level_follows_show_where_they_are_rewired_to() {
+    let source = LockedSource {
+        url:           "github:o/m".to_owned(),
+        rev:           None,
+        last_modified: None,
+    };
+    let pin = PinTree {
+        name:   "a".to_owned(),
+        group:  None,
+        lock:   PinLock::Missing,
+        inputs: vec![
+            TreeInput {
+                name:   "m".to_owned(),
+                target: TreeTarget::FollowsPin("b".to_owned()),
+            },
+            TreeInput {
+                name:   "n".to_owned(),
+                target: TreeTarget::Locked {
+                    source,
+                    inputs: vec![],
+                },
+            },
+        ],
+    };
+    let pins = [pin];
+
+    assert_eq!(view::rewired_target(&pins, "a/m").as_deref(), Some("b"));
+    assert_eq!(view::rewired_target(&pins, "a/m/x").as_deref(), Some("b/x"));
+    assert_eq!(view::rewired_target(&pins, "a/n"), None);
+    assert_eq!(view::rewired_target(&pins, "a"), None);
 }
