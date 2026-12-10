@@ -42,13 +42,8 @@ struct Entry {
     patched:   Option<PatchedTree>,
     /// who signed the locked rev, which makes it the anchor later updates
     /// verify from
-    #[serde(
-        rename = "signedBy",
-        default,
-        deserialize_with = "lenient_signed_by",
-        skip_serializing_if = "Option::is_none"
-    )]
-    signed_by: Option<SignedBy>,
+    #[serde(rename = "signedBy", default, skip_serializing_if = "Option::is_none")]
+    signed_by: Option<SignedByRecord>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     tag:       Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -56,13 +51,22 @@ struct Entry {
 }
 
 /// a record that doesn't parse reads as unsigned, so the node stays typed and
-/// the next update verifies from scratch
-fn lenient_signed_by<'de, D>(deserializer: D) -> Result<Option<SignedBy>, D::Error>
-where
-    D: Deserializer<'de>,
-{
-    Ok(Option::<Value>::deserialize(deserializer)?
-        .and_then(|value| SignedBy::deserialize(value).ok()))
+/// the next update of that pin verifies from scratch; until then it is written
+/// back as it was, so a newer tack's anchor survives updates of other pins
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(untagged)]
+enum SignedByRecord {
+    Read(SignedBy),
+    Kept(Value),
+}
+
+impl SignedByRecord {
+    const fn read(&self) -> Option<&SignedBy> {
+        match *self {
+            Self::Read(ref signed_by) => Some(signed_by),
+            Self::Kept(_) => None,
+        }
+    }
 }
 
 /// the signer behind a pin's anchor, and what to check before trusting it again
@@ -76,6 +80,9 @@ pub struct SignedBy {
     /// after it are known to be checked
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub since:  Option<String>,
+    /// fields a newer tack wrote, kept as they are
+    #[serde(flatten)]
+    pub extra:  ExtraFields,
 }
 
 /// a followed tag and the version it carries, set together so they never drift
@@ -177,15 +184,16 @@ impl LockFile {
     }
 
     pub fn signed_by(&self, name: &str) -> Option<&SignedBy> {
-        self.entries.get(name)?.signed_by.as_ref()
+        self.entries.get(name)?.signed_by.as_ref()?.read()
     }
 
     pub fn set_signed_by(&mut self, name: &str, signer: Option<SignedBy>) -> bool {
         let Some(entry) = self.entries.get_mut(name) else {
             return false;
         };
-        let changed = entry.signed_by != signer;
-        entry.signed_by = signer;
+        let record = signer.map(SignedByRecord::Read);
+        let changed = entry.signed_by != record;
+        entry.signed_by = record;
         changed
     }
 
@@ -283,6 +291,9 @@ pub struct PatchedTree {
     /// sha256 of the diff nix applies to rebuild this tree without tack
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub diff:          Option<String>,
+    /// fields a newer tack wrote, kept as they are
+    #[serde(flatten)]
+    pub extra:         ExtraFields,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
@@ -297,6 +308,9 @@ pub struct PatchDigest {
     /// the pull request's head commit when it was vendored
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub head:   Option<String>,
+    /// fields a newer tack wrote, kept as they are
+    #[serde(flatten)]
+    pub extra:  ExtraFields,
 }
 
 #[derive(Debug, Deserialize)]
@@ -427,6 +441,9 @@ pub struct Archive {
     pub hash:     String,
     #[serde(rename = "outHash")]
     pub out_hash: String,
+    /// fields a newer tack wrote, kept as they are
+    #[serde(flatten)]
+    pub extra:    ExtraFields,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
@@ -510,6 +527,18 @@ pub enum LockedNode {
             skip_serializing_if = "Option::is_none"
         )]
         archive:       Option<Archived>,
+        #[serde(flatten)]
+        extra:         ExtraFields,
+    },
+    /// one file, as nix locks a `file:` url or a non-archive download: its
+    /// tree is the file itself, so it holds no flake.nix or .tack
+    #[serde(rename = "file")]
+    File {
+        url:           String,
+        #[serde(rename = "narHash", skip_serializing_if = "Option::is_none")]
+        nar_hash:      Option<String>,
+        #[serde(rename = "lastModified", skip_serializing_if = "Option::is_none")]
+        last_modified: Option<i64>,
         #[serde(flatten)]
         extra:         ExtraFields,
     },
@@ -766,6 +795,7 @@ impl LockedNode {
             Self::Gitlab { .. } => "gitlab",
             Self::Git { .. } => "git",
             Self::Tarball { .. } => "tarball",
+            Self::File { .. } => "file",
             Self::Fixed { .. } => "fixed",
             Self::Indirect { .. } => "indirect",
             Self::Path { .. } => "path",
@@ -775,6 +805,12 @@ impl LockedNode {
     pub fn resolved_identity(&self) -> Option<LockIdentity<'_>> {
         match self {
             Self::Tarball { url, .. } => Some(LockIdentity::ImmutableUrl(url)),
+            Self::File { url, nar_hash, .. } => {
+                nar_hash
+                    .as_deref()
+                    .map(LockIdentity::ContentHash)
+                    .or(Some(LockIdentity::SourceUrl(url)))
+            },
             Self::Fixed { sha256, .. } => sha256.as_deref().map(LockIdentity::ContentHash),
             Self::Github { rev, .. } | Self::Gitlab { rev, .. } | Self::Git { rev, .. } => {
                 rev.as_deref().map(LockIdentity::Rev)
@@ -794,6 +830,7 @@ impl LockedNode {
                     .map(LockIdentity::Rev)
                     .or(Some(LockIdentity::ImmutableUrl(url)))
             },
+            Self::File { url, .. } => Some(LockIdentity::SourceUrl(url)),
             Self::Fixed { url, sha256, .. } => {
                 url.as_deref()
                     .map(LockIdentity::SourceUrl)
@@ -814,6 +851,7 @@ impl LockedNode {
             },
             Self::Gitlab { .. }
             | Self::Git { .. }
+            | Self::File { .. }
             | Self::Fixed { .. }
             | Self::Indirect { .. }
             | Self::Path { .. } => None,
@@ -857,6 +895,7 @@ impl LockedNode {
             },
             Self::Gitlab { .. }
             | Self::Git { .. }
+            | Self::File { .. }
             | Self::Fixed { .. }
             | Self::Indirect { .. }
             | Self::Path { .. } => {},
@@ -869,6 +908,7 @@ impl LockedNode {
                 rev.as_deref()
             },
             Self::Tarball { .. }
+            | Self::File { .. }
             | Self::Fixed { .. }
             | Self::Indirect { .. }
             | Self::Path { .. } => None,
@@ -882,6 +922,7 @@ impl LockedNode {
             | Self::Gitlab { nar_hash, .. }
             | Self::Git { nar_hash, .. }
             | Self::Tarball { nar_hash, .. }
+            | Self::File { nar_hash, .. }
             | Self::Path { nar_hash, .. } => nar_hash.as_deref(),
             Self::Indirect { .. } => None,
         }
@@ -893,6 +934,7 @@ impl LockedNode {
             | Self::Gitlab { last_modified, .. }
             | Self::Git { last_modified, .. }
             | Self::Tarball { last_modified, .. }
+            | Self::File { last_modified, .. }
             | Self::Path { last_modified, .. } => *last_modified,
             Self::Fixed { .. } | Self::Indirect { .. } => None,
         }?;

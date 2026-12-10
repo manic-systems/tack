@@ -4,6 +4,7 @@ use std::{
     collections::BTreeMap,
     path::Path,
     process::Command,
+    result::Result as StdResult,
 };
 
 use misstep::{
@@ -20,16 +21,21 @@ use crate::{
         PinType,
         PinsDoc,
     },
-    project::Project,
+    source::{
+        FlakeQuery,
+        Source,
+    },
 };
 
-pub(super) fn convert(project: &Project, flake_path: &Path) -> Result<usize> {
-    let inputs = eval_inputs(flake_path)?;
-    if inputs.is_empty() {
-        return Ok(0);
-    }
+/// `starter` with the inputs of the flake at `flake_path` imported, and how
+/// many it imported; it writes nothing, so a convert that fails part way
+/// leaves no file behind
+pub(super) fn convert(starter: &str, flake_path: &Path) -> Result<(PinsDoc, usize)> {
+    import(starter, eval_inputs(flake_path)?)
+}
 
-    let mut doc = project.load_pins()?;
+fn import(starter: &str, inputs: BTreeMap<String, FlakeInput>) -> Result<(PinsDoc, usize)> {
+    let mut doc = PinsDoc::parse(starter)?;
     let mut added = 0;
     let mut pending = Vec::new();
     for (name, input) in inputs {
@@ -45,19 +51,32 @@ pub(super) fn convert(project: &Project, flake_path: &Path) -> Result<usize> {
             eprintln!("tack: input '{name}' already in pins.toml, skipped");
             continue;
         }
-        let Some(url) = input.url.as_deref() else {
+        let Some(written) = input.url.as_deref() else {
             match input.follows {
                 Some(target) if !target.is_empty() => pending.push((name, target)),
                 _ => eprintln!("tack: input '{name}' has no url, skipped"),
             }
             continue;
         };
+        let Some(url) = pinnable(&name, written) else {
+            continue;
+        };
+        let query = FlakeQuery::of(&url);
+        if input.pin_type() == PinType::Flake
+            && matches!(Source::parse_unchecked(&query.url), Ok(Source::File { .. }))
+        {
+            eprintln!(
+                "tack: input '{name}' is one file, which has no flake.nix, skipped: set `flake = \
+                 false` on it in flake.nix"
+            );
+            continue;
+        }
         let follows = input.follows();
-        doc.add_input(&name, url, &AddInputOpts {
+        doc.add_input(&name, &query.url, &AddInputOpts {
             pin_type:   input.pin_type(),
             unpack:     None,
-            dir:        input.dir.as_deref(),
-            submodules: input.submodules.unwrap_or(false),
+            dir:        query.dir_with(&name, input.dir.as_deref())?,
+            submodules: query.submodules_with(&name, input.submodules)?,
             follows:    &follows,
             tag:        None,
             tags_from:  None,
@@ -65,8 +84,82 @@ pub(super) fn convert(project: &Project, flake_path: &Path) -> Result<usize> {
         added += 1;
     }
     added += add_top_follows(&mut doc, pending)?;
-    project.save_pins(&doc)?;
-    Ok(added)
+    Ok((doc, added))
+}
+
+/// the url tack pins for input `name`, written as `written` in flake.nix: a
+/// registry name as the url the registry resolves it to, which tack can
+/// update; [`None`], saying why, for one tack can't pin, rather than a pin
+/// no update can lock
+fn pinnable(name: &str, written: &str) -> Option<String> {
+    let indirect = is_indirect(written);
+    let url = if indirect {
+        match resolve_indirect(written) {
+            Ok(url) => url,
+            Err(why) => {
+                eprintln!(
+                    "tack: input '{name}' names the registry's '{written}', which {why}, skipped: \
+                     write the url it stands for in flake.nix"
+                );
+                return None;
+            },
+        }
+    } else {
+        written.to_owned()
+    };
+    let what = if indirect {
+        format!("the registry's '{written}', {url}")
+    } else {
+        url.clone()
+    };
+    if Source::parse_unchecked(&FlakeQuery::of(&url).url).is_err() {
+        eprintln!(
+            "tack: input '{name}' is {what}, which tack can't pin, skipped: drop it, or write it \
+             as a url tack can pin, such as a git+https:// one"
+        );
+        return None;
+    }
+    if indirect {
+        eprintln!("tack: input '{name}' is {what}, pinned as that url");
+    }
+    Some(url)
+}
+
+/// a flake reference to the registry, as Nix parses one: `flake:` and an
+/// id, or a bare id, maybe with a ref and rev, which no path starts with
+fn is_indirect(url: &str) -> bool {
+    url.starts_with("flake:")
+        || (!url.contains(':') && url.starts_with(|first: char| first.is_ascii_alphabetic()))
+}
+
+/// the url the registry resolves a registry name to, as Nix resolves it, or
+/// why it can't
+fn resolve_indirect(url: &str) -> StdResult<String, String> {
+    let mut command = Command::new("nix");
+    command.args([
+        "--extra-experimental-features",
+        "nix-command flakes",
+        "registry",
+        "resolve",
+    ]);
+    #[cfg(test)]
+    if let Some(registry) = tests::REGISTRY.with_borrow(Clone::clone) {
+        command.arg("--flake-registry").arg(registry);
+    }
+    let Ok(out) = command.arg(url).output() else {
+        return Err("can't be resolved, as `nix` doesn't run".to_owned());
+    };
+    let resolved = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+    if !out.status.success() || resolved.is_empty() {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        let why = stderr
+            .lines()
+            .rev()
+            .find(|line| !line.trim().is_empty())
+            .map_or_else(String::new, |line| format!(" ({})", line.trim()));
+        return Err(format!("`nix registry resolve` can't resolve{why}"));
+    }
+    Ok(resolved)
 }
 
 /// a top-level follow can name another, so each pass keeps the ones that
@@ -151,3 +244,7 @@ impl FlakeInput {
             .collect::<Vec<_>>()
     }
 }
+
+#[cfg(test)]
+#[path = "convert_tests.rs"]
+mod tests;

@@ -5,6 +5,7 @@ pub mod source;
 pub mod store;
 
 use std::{
+    collections::BTreeMap,
     fs,
     io::ErrorKind,
     path::{
@@ -105,6 +106,7 @@ impl From<&PatchFile> for PatchDigest {
             file:   patch.file.clone(),
             sha256: HEXLOWER.encode(&Sha256::hash(&patch.bytes)),
             head:   patch.head.clone(),
+            extra:  BTreeMap::new(),
         }
     }
 }
@@ -256,6 +258,7 @@ impl<'a> PatchedPin<'a> {
                 } else if rebuilt.diff != tree.diff || !diffed {
                     Settled::Rediffed(PatchedTree {
                         last_modified: tree.last_modified,
+                        extra: tree.extra.clone(),
                         ..rebuilt
                     })
                 } else {
@@ -512,6 +515,7 @@ impl<'a> PatchedPin<'a> {
                 .or(newest),
             patches: digests,
             diff: Some(HEXLOWER.encode(&Sha256::hash(&diff))),
+            extra: BTreeMap::new(),
         };
         Ok(Materialized {
             built: Some((built, diff)),

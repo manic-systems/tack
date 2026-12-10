@@ -6,7 +6,10 @@ use misstep::Result;
 
 mod core;
 
-pub use core::fetch_input;
+pub use core::{
+    FetchAs,
+    fetch_input,
+};
 
 use crate::{
     commands::Selection,
