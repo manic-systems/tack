@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: EUPL-1.2
+
+# as guard-fetch, through a flake pin's flake inputs
+[all_follow]
+dep = "dep"
+
+[inputs.lockflow]
+url = "path:../lock-follows"
+
+[inputs.dep]
+follows = "lockflow/parent/dep"

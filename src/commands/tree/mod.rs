@@ -163,7 +163,8 @@ fn patched_file(lock: &LockFile, name: &str, path: &str) -> Result<Option<String
 }
 
 /// the resolver applies a pin's own follows on its first level only, and
-/// `[all_follow]` and omits at every depth
+/// `[all_follow]` and omits at every depth, but for a rule onto the pin
+/// itself on its first level
 struct Wiring<'a> {
     first:         BTreeMap<&'a str, &'a str>,
     deeper:        BTreeMap<&'a str, &'a str>,
@@ -187,15 +188,16 @@ impl<'a> Wiring<'a> {
             let Some(name) = pins::rule_name(alias, Side::Flake) else {
                 continue;
             };
-            let into = target.starts_with(&into_self);
-            if into {
+            if target.starts_with(&into_self) {
                 self_followed.insert(name);
             }
             if pins::rules_match(&input.excludes, Side::Flake, name) {
                 continue;
             }
             deeper.insert(name, target.as_str());
-            if !into {
+            // a rule onto a path resolves its target without the rule, so it
+            // rewires that path's own inputs too
+            if *target != input.name {
                 first.insert(name, target.as_str());
             }
         }

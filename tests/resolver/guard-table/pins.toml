@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: EUPL-1.2
+
+# dep runs through an upstream pin's own follows
+[all_follow]
+dep = "dep"
+
+[inputs.up]
+type = "fetch"
+url  = "path:../table-up"
+
+[inputs.dep]
+follows = "up/m/dep"

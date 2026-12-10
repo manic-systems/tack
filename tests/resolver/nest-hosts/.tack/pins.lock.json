@@ -1,0 +1,71 @@
+{
+  "$graph": {
+    "digests": {
+      "features": "d0862ee882ec5d5da6946bac8796ffb6c6988559f94015a0d5db38073a999009",
+      "lock": "73ba9b718a2f6db7c6be141c9910169d893084f23f7a9faca29ff601a390b984",
+      "pins": "bcae44f96d6ea974545dc2a03c7a0eaa00e1a95e94c413d1689ac78c351047fc"
+    },
+    "inputs": "8842b23279cedc51a6b52602e018879ae6dc2a773065c9e0d260633de3966703",
+    "live": {
+      "../../nest-modules/.tack/default.nix": "features:d0862ee882ec5d5da6946bac8796ffb6c6988559f94015a0d5db38073a999009",
+      "../../nest-modules/.tack/pins.lock.json": "lock:25615284b4de4f10723ac5de587211c311690147a62aabbeade008dc9325d0d3",
+      "../../nest-modules/.tack/pins.toml": "toml:0163a19a23ee8037d65539d033cc6c635021b0560dd51efeec516e0aee8327e8",
+      "../../replacement/.tack/pins.toml": null
+    },
+    "nodes": {
+      ".": {
+        "inputs": {
+          "tack": {
+            "modules": "modules",
+            "shared": "shared"
+          }
+        },
+        "kind": "tack",
+        "ref": {
+          "path": "..",
+          "type": "path"
+        }
+      },
+      "modules": {
+        "inputs": {
+          "tack": {
+            "hosts": ".",
+            "shared": "shared"
+          }
+        },
+        "kind": "tack",
+        "ref": {
+          "path": "../../nest-modules",
+          "type": "path"
+        },
+        "rewired": true,
+        "via": {
+          "tack": {
+            "shared": "follows:modules"
+          }
+        }
+      },
+      "shared": {
+        "inputs": {},
+        "kind": "source",
+        "ref": {
+          "path": "../../replacement",
+          "type": "path"
+        }
+      }
+    },
+    "root": {
+      "modules": "modules",
+      "shared": "shared"
+    },
+    "version": 2
+  },
+  "modules": {
+    "type": "path",
+    "path": "../../nest-modules"
+  },
+  "shared": {
+    "type": "path",
+    "path": "../../replacement"
+  }
+}

@@ -4,6 +4,8 @@ let
   resolver = import ../../.tack;
   inputs = resolver { resolverDir = ./root; };
   replacement = toString inputs.replacement;
+  original = toString ./original;
+  level2 = toString ./level2;
 in
 assert
   !(builtins.tryEval (resolver {
@@ -68,4 +70,105 @@ assert builtins.seq (builtins.path {
   path = ./lock-follows/nodes;
   name = "source";
 }) (toString inputs.lockflow.parent.child.shared == replacement);
+# follows paths walk into tack pins of flake and fetch pins, as those pins'
+# resolvers see them with the overrides they're given
+assert toString inputs.viaflake == level2;
+assert toString inputs.viaflakedeep == replacement;
+assert toString inputs.viafetch == replacement;
+assert toString inputs.viafetchdeep == replacement;
+assert toString inputs.chained == replacement;
+assert toString inputs.tablewalk.immediate == level2;
+assert
+  inputs._meta.chained == {
+    type = "follows";
+    follows = "topflake/mid/dep";
+  };
+# topflake has both a flake input and a tack pin named scoped; the flake
+# input is omitted, so null can only come from it
+assert toString inputs.bareclash == original;
+assert toString inputs.tackclash == original;
+assert inputs.flakeclash == null;
+assert !(builtins.tryEval inputs.notack).success;
+assert !(builtins.tryEval inputs.noflake).success;
+# walking into a flake pin's tack pins doesn't evaluate its outputs
+assert toString inputs.vialazy == original;
+# an upstream resolver without __tack_nodes still offers its pins, but no deeper
+assert toString inputs.vialegacy == original;
+assert !(builtins.tryEval inputs.pastlegacy).success;
+# reserved attrs stay under _patched, out of code filtering _meta and _patched
+assert inputs._patched ? __tack_nodes;
+assert !(inputs ? __tack_nodes);
+# a bare walk that misses the tack pins never evaluates the resolver
+assert inputs.throwbare == null;
+assert !(builtins.tryEval inputs.throwtack).success;
+# an upstream's lock-only all_follow target in array form is still its pin
+assert toString inputs.viaauto == original;
+# a placeholder flake input stands in for the pin, so a bare walk takes the pin
+# (without the clash warning), and flake: still names the placeholder
+assert toString inputs.viaplaceholder == original;
+assert builtins.readFile inputs.placeholderinput == "";
+# an all_follow rule's target that runs through inputs the rule rewires
+# resolves as it is without the rule, and the rule applies everywhere
+assert
+  let
+    guarded = resolver { resolverDir = ./guard-fetch; };
+  in
+  toString guarded.dep == original && toString guarded.other.dep == original;
+assert toString (resolver { resolverDir = ./guard-flake; }).dep == original;
+# however the path gets there: an upstream top-level follow, an upstream
+# pin's own follows, or another rule; withdep's own dep is replacement
+assert toString (resolver { resolverDir = ./guard-alias; }).dep == replacement;
+assert toString (resolver { resolverDir = ./guard-table; }).dep == replacement;
+assert
+  let
+    rewired = resolver { resolverDir = ./guard-rule; };
+  in
+  toString rewired.dep == replacement && toString rewired.top.mid.dep == replacement;
+# two rules whose targets run through each other's inputs
+assert
+  let
+    mutual = resolver { resolverDir = ./guard-mutual; };
+  in
+  toString mutual.dep == original && toString mutual.top.mid == level2;
+# lock-follows locks dep to its nodes source
+assert
+  let
+    nodes = builtins.path {
+      path = ./lock-follows/nodes;
+      name = "source";
+    };
+  in
+  toString (resolver { resolverDir = ./guard-lock; }).dep == toString nodes;
+# or a flake.lock follows, from b's dep to a's, off the path
+assert
+  let
+    nodes = builtins.path {
+      path = ./alias-lock/nodes;
+      name = "source";
+    };
+  in
+  toString (resolver { resolverDir = ./guard-lock-alias; }).dep == toString nodes;
+# the variant a rule's target resolves in sees the flake inputs overriding
+# pins too, so the rule walks the input in place of top, as dep itself does
+assert
+  let
+    leaf = value: {
+      inherit value;
+      inputs = { };
+      tackInputs = { };
+    };
+    top._patched.__tack_nodes.mid = leaf null // {
+      tackInputs.dep = leaf ./replacement;
+    };
+    guarded = resolver {
+      resolverDir = ./guard-fetch;
+      flakeInputs = { inherit top; };
+    };
+  in
+  toString guarded.dep == replacement && toString guarded.other.dep == replacement;
+# a follows chain through a nesting cycle that never closes stops at the
+# nesting cap rather than forwarding overrides forever
+assert !(builtins.tryEval (toString (import ./endless-a/.tack).hosts.x)).success;
+# one whose follows close stays well under it
+assert toString (import ./nest-modules/.tack).hosts.modules.hosts.shared == original;
 true

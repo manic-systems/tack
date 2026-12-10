@@ -1,0 +1,6 @@
+{
+  "dep": {
+    "type": "path",
+    "path": "../../replacement"
+  }
+}
