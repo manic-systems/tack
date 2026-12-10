@@ -264,7 +264,14 @@ pub(super) fn current_rev(source: &Source) -> Result<String> {
             ref reff,
             rev: ref pinned,
         } => github::current_rev(owner, repo, reff.as_deref(), pinned.as_deref()),
-        Source::Git { .. } | Source::Gitlab { .. } => {
+        Source::Gitlab {
+            ref host,
+            ref owner,
+            ref repo,
+            ref reff,
+            rev: ref pinned,
+        } => gitlab::current_rev(host, owner, repo, reff.as_deref(), pinned.as_deref()),
+        Source::Git { .. } => {
             let target = source
                 .git_target()
                 .context("git-backed source missing git target")?;
