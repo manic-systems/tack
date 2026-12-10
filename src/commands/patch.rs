@@ -63,6 +63,8 @@ fn add(project: &Project, name: &str, raw_source: &str) -> Result<()> {
     if raw_source.trim().is_empty() {
         user_bail!("no patch given for {name}");
     }
+    // what the lock already uses, and the patch, before anything is copied
+    resolver::ensure_lock(project, &doc, &lock)?;
     resolver::ensure(project, &[(name, resolver::PATCHED)])?;
     let shorturls = doc.shorturls();
     let (source, copied) = if PatchSource::remote_url(raw_source, &shorturls)?.is_some() {
@@ -112,8 +114,7 @@ fn add(project: &Project, name: &str, raw_source: &str) -> Result<()> {
     };
 
     settled.record_into(&mut lock, name);
-    project.save_pins(&doc)?;
-    project.save_lock(&lock)?;
+    project.save_pins_and_lock(&doc, &lock)?;
     println!("patched {name}  {source}");
     Ok(())
 }
@@ -141,8 +142,7 @@ fn rm(project: &Project, name: &str, raw_source: &str) -> Result<()> {
         let settled = pin.settle(&remaining, lock.patched(name), false, &[], Mode::Update)?;
         settled.record_into(&mut lock, name);
     }
-    project.save_pins(&doc)?;
-    project.save_lock(&lock)?;
+    project.save_pins_and_lock(&doc, &lock)?;
     let kept = match source {
         PatchSource::Remote(ref remote) => {
             let file = remote.vendored_file(name);

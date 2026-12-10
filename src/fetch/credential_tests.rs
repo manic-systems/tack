@@ -37,7 +37,15 @@ use super::{
     locked_file,
     report_line,
 };
-use crate::lock::LockedNode;
+use crate::{
+    commands::{
+        self,
+        Selection,
+    },
+    lock::LockedNode,
+    project::Project,
+    report::TreeTarget,
+};
 
 const USER: &str = "boss@atagen.co";
 const SECRET: &str = "s3cr3t";
@@ -75,10 +83,17 @@ fn git(dir: &Path, args: &[&str]) {
 
 /// a bare repo `repo.git` under `root` with one commit; its head
 fn bare_repo(root: &Path) -> String {
+    bare_repo_with(root, &[("flake.nix", "{ outputs = _: { }; }\n")])
+}
+
+/// [`bare_repo`], its commit holding `files`, each a path and its text
+fn bare_repo_with(root: &Path, files: &[(&str, &str)]) -> String {
     let work = root.join("work");
     fs::create_dir_all(&work).expect("work tree");
     git(&work, &["init", "-q", "-b", "main"]);
-    fs::write(work.join("flake.nix"), "{ outputs = _: { }; }\n").expect("a file");
+    for &(path, text) in files {
+        fs::write(work.join(path), text).expect("a file");
+    }
     git(&work, &["add", "."]);
     git(&work, &["commit", "-q", "-m", "init"]);
     git(root, &["clone", "-q", "--bare", "work", "repo.git"]);
@@ -195,6 +210,11 @@ fn backend(root: &Path, head: &[String], body: &[u8]) -> Vec<u8> {
 /// `root`'s repos over smart http on loopback, for requests with the basic
 /// auth of [`USER`] and [`SECRET`]; anything else gets a 401. The base url
 fn serve(repos: &Path) -> String {
+    serve_as(repos, true)
+}
+
+/// [`serve`], with a `login` or without one
+fn serve_as(repos: &Path, login: bool) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").expect("listen");
     let base = format!("http://{}", listener.local_addr().expect("its address"));
     let root = repos.to_path_buf();
@@ -210,7 +230,7 @@ fn serve(repos: &Path) -> String {
             let Some((head, body)) = read_request(&conn) else {
                 continue;
             };
-            let response = if header(&head, "authorization") == Some(wanted.as_str()) {
+            let response = if !login || header(&head, "authorization") == Some(wanted.as_str()) {
                 backend(&root, &head, &body)
             } else {
                 b"HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"git\"\r\nContent-Length: \
@@ -312,4 +332,67 @@ fn a_failed_download_keeps_why_git_failed() {
         line.contains("; then downloading the tree failed too: "),
         "{line}"
     );
+}
+
+/// a flake on a forge whose raw files don't read, as a private repo's or a
+/// plain git server's, is read through git, so tree shows its inputs rather
+/// than none
+#[test]
+fn tree_shows_the_inputs_of_a_flake_only_git_reads() {
+    if !git_or_skip() {
+        return;
+    }
+    let dir = tempfile::tempdir().expect("scratch");
+    let root = dir.path().canonicalize().expect("canonical scratch");
+    let flake_lock = serde_json::json!({
+        "nodes": {
+            "root": {"inputs": {"u": "u"}},
+            "u": {"locked": {"type": "github", "owner": "o", "repo": "u", "rev": "abc"}},
+        },
+        "root": "root",
+        "version": 7_u8,
+    });
+    let head = bare_repo_with(&root, &[
+        ("flake.nix", "{ outputs = _: { }; }\n"),
+        ("flake.lock", &flake_lock.to_string()),
+    ]);
+    // as forges serve one file of a commit
+    git(&root.join("repo.git"), &[
+        "config",
+        "uploadpack.allowFilter",
+        "true",
+    ]);
+    let url = format!("{}/repo.git", serve_as(&root, false));
+    let project = Project::at(root.join("project/.tack"));
+    fs::create_dir_all(project.dir()).expect("the project");
+    fs::write(
+        project.pins_path(),
+        format!("[inputs.p]\nurl = \"git+{url}\"\n"),
+    )
+    .expect("pins");
+    let lock = serde_json::json!({"p": {
+        "type": "git",
+        "url": url,
+        "rev": head,
+        "narHash": "sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+    }});
+    fs::write(project.lock_path(), lock.to_string()).expect("the lock");
+
+    let report = commands::tree(&project, Selection::new(&[], &[])).expect("a tree");
+    assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+    let shown = report.pins[0]
+        .inputs
+        .iter()
+        .map(|input| {
+            match input.target {
+                TreeTarget::Locked { ref source, .. } => source.url.as_str(),
+                TreeTarget::Repeated(_)
+                | TreeTarget::Unknown(_)
+                | TreeTarget::FollowsInput(_)
+                | TreeTarget::FollowsPin(_)
+                | TreeTarget::Omitted => "",
+            }
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(shown, ["github:o/u"]);
 }

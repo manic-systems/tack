@@ -418,7 +418,7 @@ fn scan_input(
     // needs no warning here
     let read = match local::locate(input, node, lock, tack_dir).source {
         PinSource::Local(root) => {
-            local::read_in_tree(&root, &file)
+            fetch::read_in_tree(&root, &file)
                 .with_context(|| format!("read {file} in {}", root.display()))
                 .erase()
         },
@@ -461,7 +461,10 @@ fn scan_input(
             FlakeVisit::Locked { name, locked, .. } => {
                 // an auto pin is the source's top, which a flake in a
                 // directory of it isn't
+                // and a relative path is a directory of this flake, which
+                // the auto pin would read from the project's `.tack`
                 if locked.dir().is_none()
+                    && !locked.is_relative_path()
                     && let Some(target) = aliases.target_for(name)
                 {
                     batch

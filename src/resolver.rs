@@ -18,7 +18,10 @@ use crate::{
         LockFile,
         LockedNode,
     },
-    pins::PinType,
+    pins::{
+        PinType,
+        PinsDoc,
+    },
     project::{
         self,
         Project,
@@ -42,6 +45,9 @@ pub const TOP_FOLLOWS: &str = "topFollows";
 pub const PUBLIC: &str = "public";
 pub const FLAKE_INPUTS: &str = "flakeInputs";
 pub const TACK_FOLLOWS: &str = "tackFollows";
+/// a root pin locked as nix's `file` type, which an older resolver refuses
+/// as an unknown lock type
+pub const FILE_TYPE: &str = "fileType";
 
 /// lock features an older resolver can safely ignore
 const OPTIONAL: [&str; 4] = [PATCHED_DIFF, ARCHIVE, PUBLIC, TACK_FOLLOWS];
@@ -77,8 +83,9 @@ fn walking_follow<'a>(
         .map(|(name, _)| name.as_str())
 }
 
-pub fn ensure_lock(project: &Project, lock: &LockFile) -> Result<()> {
-    let pins = project.load_pins()?;
+/// [`ensure`] the features `pins` and `lock` use, as they will be saved, so
+/// a command checks before it writes either
+pub fn ensure_lock(project: &Project, pins: &PinsDoc, lock: &LockFile) -> Result<()> {
     let groups = pins.groups()?;
     let inputs = pins.inputs()?;
     let top_follows = pins.top_follows()?;
@@ -122,6 +129,10 @@ pub fn ensure_lock(project: &Project, lock: &LockFile) -> Result<()> {
                     ARCHIVE,
                 ),
                 (lock.get(name).is_some_and(LockedNode::is_public), PUBLIC),
+                (
+                    matches!(lock.get(name), Some(&LockedNode::File { .. })),
+                    FILE_TYPE,
+                ),
             ]
             .into_iter()
             .filter(|&(used, _)| used)
@@ -161,6 +172,10 @@ fn flake_wires_inputs(project: &Project) -> bool {
     })
 }
 
+/// refuses, naming them, the features in `needs` the project's resolver
+/// lacks, but for those it can ignore. tack never rewrites the resolver
+/// itself, as a managed one may be pinned by a flake or reviewed: only
+/// `tack init` writes it
 pub fn ensure(project: &Project, needs: &[(&str, &'static str)]) -> Result<()> {
     if needs.is_empty() {
         return Ok(());
@@ -170,42 +185,29 @@ pub fn ensure(project: &Project, needs: &[(&str, &'static str)]) -> Result<()> {
         return Ok(());
     };
     let known = declared(&current);
-    let missing = needs
-        .iter()
-        .filter(|&&(_, feature)| !known.contains(&feature))
-        .collect::<Vec<_>>();
-    if missing.is_empty() {
-        return Ok(());
+    let mut required = Vec::new();
+    for &(pin, feature) in needs {
+        let said = format!("'{pin}' uses {feature}");
+        if !known.contains(&feature) && !OPTIONAL.contains(&feature) && !required.contains(&said) {
+            required.push(said);
+        }
     }
-    let describe = |features: &[&(&str, &str)]| {
-        features
-            .iter()
-            .map(|&&(pin, feature)| format!("'{pin}' uses {feature}"))
-            .collect::<Vec<_>>()
-            .join(", ")
-    };
-    if current.contains(MARKER) {
-        project::write_atomic(&path, RESOLVER_NIX)?;
-        ignore_out_links(project.dir())?;
-        eprintln!(
-            "tack: refreshed resolver at {} to support {}",
-            path.display(),
-            describe(&missing)
-        );
-        return Ok(());
-    }
-    let required = missing
-        .into_iter()
-        .filter(|&&(_, feature)| !OPTIONAL.contains(&feature))
-        .collect::<Vec<_>>();
     if required.is_empty() {
         return Ok(());
     }
+    let features = required.join(", ");
+    if current.contains(MARKER) {
+        user_bail!(
+            "resolver at {} predates features this needs ({features}); run `tack init --resolver` \
+             to update it, then run this again",
+            path.display()
+        );
+    }
     user_bail!(
-        "resolver at {} does not support features ({}). update it to support them, then list them \
-         on its `{FEATURES_PREFIX}` line",
-        path.display(),
-        describe(&required)
+        "resolver at {} does not support features this needs ({features}); update it to support \
+         them and list them on its `{FEATURES_PREFIX}` line, or replace it with `tack init \
+         --resolver --force`, then run this again",
+        path.display()
     );
 }
 

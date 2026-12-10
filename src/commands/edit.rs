@@ -110,22 +110,21 @@ pub fn add(project: &Project, args: &AddArgs) -> Result<()> {
     // locked isn't kept
     match fetched {
         Ok((fetched_pin, chosen)) => {
-            project.save_pins(&doc)?;
             let (node, identity) = fetched_pin.into_parts();
             let date = Dates::between(None, &node).new.map(render::date);
+            let shown = chosen.as_deref().map_or_else(
+                || render::added_identity(&node, identity.as_str()),
+                |tag| format!("NEW -> {tag}"),
+            );
             let mut lk = project.load_lock()?;
             lk.insert(name.to_owned(), node);
             lk.set_declared(name, &expanded);
-            let shown = chosen.as_deref().map_or_else(
-                || render::added_identity(identity.as_str()),
-                |tag| format!("NEW -> {tag}"),
-            );
             let locked = follow
                 .as_ref()
                 .zip(chosen)
                 .map(|(tagged, tag)| tagged.locked(tag));
             lk.set_tag(name, locked);
-            project.save_lock(&lk)?;
+            project.save_pins_and_lock(&doc, &lk)?;
             match date {
                 Some(day) if !day.is_empty() => println!("added {name}  {shown} ({day})"),
                 Some(_) | None => println!("added {name}  {shown}"),
@@ -250,11 +249,10 @@ fn rm_in_dir(dir: &Path, name: &str) -> Result<(bool, bool)> {
         user_bail!("no input '{name}'");
     }
 
-    if removed_pin {
-        project.save_pins(&doc)?;
-    }
-    if removed_lock {
-        project.save_lock(&lk)?;
+    match (removed_pin, removed_lock) {
+        (true, true) => project.save_pins_and_lock(&doc, &lk)?,
+        (true, false) => project.save_pins(&doc)?,
+        (false, _) => project.save_lock(&lk)?,
     }
     unroot(&project, name)?;
     match fs::remove_dir_all(project.patches_dir().join(name)) {

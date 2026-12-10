@@ -1046,11 +1046,11 @@ pub(super) fn update(
     if auto_dedup.changed {
         changed = true;
     }
-    if changed {
-        project.save_lock(&lock)?;
-    }
-    if pins_changed {
-        project.save_pins(&doc)?;
+    match (changed, pins_changed) {
+        (true, true) => project.save_pins_and_lock(&doc, &lock)?,
+        (true, false) => project.save_lock(&lock)?,
+        (false, true) => project.save_pins(&doc)?,
+        (false, false) => {},
     }
 
     for diagnostic in auto_dedup.scan_diagnostics {
