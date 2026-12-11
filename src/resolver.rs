@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: EUPL-1.2
 
 use std::{
+    cmp::Ordering,
     ffi::OsStr,
     fs,
     io,
@@ -27,7 +28,57 @@ use crate::{
 
 pub const RESOLVER_NIX: &str = include_str!("../.tack/default.nix");
 pub const MARKER: &str = "# tack-managed resolver.";
+pub const TACK_VERSION: &str = env!("CARGO_PKG_VERSION");
+const VERSION_LINE: &str = "# tack-version:";
 const FEATURES_PREFIX: &str = "# tack-resolver:";
+
+pub fn current_resolver() -> String {
+    let versioned = format!("{VERSION_LINE} {TACK_VERSION}\n");
+    let mut out = String::with_capacity(RESOLVER_NIX.len());
+    let mut replaced = false;
+    for line in RESOLVER_NIX.lines() {
+        if !replaced && line.starts_with(VERSION_LINE) {
+            out.push_str(&versioned);
+            replaced = true;
+        } else {
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    out
+}
+
+pub fn resolver_version(text: &str) -> Option<&str> {
+    text.lines()
+        .find_map(|line| line.strip_prefix(VERSION_LINE))
+        .map(str::trim)
+        .filter(|version| !version.is_empty())
+}
+
+pub fn compare_versions(left: &str, right: &str) -> Ordering {
+    let numeric = |text: &str| {
+        text.split(['.', '-', '+'])
+            .map(|part| {
+                part.chars()
+                    .take_while(char::is_ascii_digit)
+                    .collect::<String>()
+                    .parse::<u64>()
+                    .unwrap_or(0)
+            })
+            .collect::<Vec<_>>()
+    };
+    let (lhs, rhs) = (numeric(left), numeric(right));
+    for index in 0..lhs.len().max(rhs.len()) {
+        let ordering = lhs
+            .get(index)
+            .unwrap_or(&0)
+            .cmp(rhs.get(index).unwrap_or(&0));
+        if ordering != Ordering::Equal {
+            return ordering;
+        }
+    }
+    Ordering::Equal
+}
 
 pub const PATCHED: &str = "patched";
 pub const PATCHED_DIFF: &str = "patchedDiff";
@@ -147,7 +198,7 @@ pub fn ensure(project: &Project, needs: &[(&str, &'static str)]) -> Result<()> {
             .join(", ")
     };
     if current.contains(MARKER) {
-        project::write_atomic(&path, RESOLVER_NIX)?;
+        project::write_atomic(&path, current_resolver())?;
         ignore_out_links(project.dir())?;
         eprintln!(
             "tack: refreshed resolver at {} to support {}",
