@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: EUPL-1.2
 # tack-managed resolver. delete this line to take ownership; tack will leave it alone afterwards.
-# tack-resolver: patched patchedDiff tag version signedBy groups archive defaultType nestedGroups topFollows public flakeInputs tackFollows
+# tack-resolver: patched patchedDiff tag version signedBy groups archive defaultType nestedGroups topFollows public flakeInputs tackFollows fileType
 
 let
   inherit (builtins)
@@ -763,7 +763,7 @@ let
                 key = node.narHash + subdir + (if patchesTack then "#patched" else "");
                 project =
                   if patchesTack then
-                    trace "tack: not following the pins of '${name}' in ${project.dir}, its patch rewrites its .tack" null
+                    trace "tack: not following the pins of '${name}' in ${toString project.dir}, its patch rewrites its .tack" null
                   else if isType "directory" source subdir then
                     tackProjectAt root
                   else
@@ -801,7 +801,7 @@ let
               else if patch.skip == null then
                 [ ]
               else
-                trace "tack: skipping patched pin '${name}' of ${project.dir}, ${patch.skip}" [ ];
+                trace "tack: skipping patched pin '${name}' of ${toString project.dir}, ${patch.skip}" [ ];
           in
           if project == null then [ ] else concatMap build (attrNames project.lock)
         ) nestedProjects
@@ -1599,7 +1599,7 @@ let
             value:
             warnAll warnings (
               if blocked then
-                trace "tack: ${dir}: not marked recomposable (set [tack] recomposable = true); overrides will not reach upstream" value
+                trace "tack: ${toString dir}: not marked recomposable (set [tack] recomposable = true); overrides will not reach upstream" value
               else
                 value
             );
@@ -1967,7 +1967,7 @@ let
               if upstream ? __functor then
                 resolver // { outPath = path; }
               else if tackCall.direct then
-                trace "tack: ${path}: upstream .tack predates override support; overrides will not reach it" path
+                trace "tack: ${toString path}: upstream .tack predates override support; overrides will not reach it" path
               else
                 path
             else

@@ -11,6 +11,7 @@ use toml_edit::{
 
 use crate::{
     history,
+    lock::LockedNode,
     report::{
         CollapsedFollow,
         DedupReport,
@@ -32,6 +33,9 @@ pub fn short(full: &str) -> String {
     }
     let shown = without_userinfo(full);
     let rev = shown.as_str();
+    if rev.starts_with("file://") {
+        return file_label(rev);
+    }
     if rev.contains("://") {
         let segs = rev
             .split_once("://")
@@ -123,11 +127,36 @@ pub fn printable(text: &str) -> String {
     )
 }
 
-pub fn added_identity(identity: &str) -> String {
+/// what `tack add` says it locked: a `file` pin by [`file_label`], whose
+/// url says more than its identity's
+pub fn added_identity(node: &LockedNode, identity: &str) -> String {
+    if let LockedNode::File { ref url, .. } = *node {
+        return format!("NEW -> {}", file_label(url));
+    }
     local_path_identity(identity).map_or_else(
         || format!("NEW -> {}", short(identity)),
         |path| format!("LOCAL -> {path}"),
     )
+}
+
+/// a `file` pin's url as a person knows it: the empty file flakes use as a
+/// placeholder by its whole url, any other by its file name, without a
+/// store path's hash
+pub fn file_label(url: &str) -> String {
+    let shown = without_userinfo(url);
+    let path = shown.split(['?', '#']).next().unwrap_or_default();
+    if path == "file:///dev/null" {
+        return printable(path);
+    }
+    let name = path.rsplit('/').find(|seg| !seg.is_empty()).unwrap_or(path);
+    let in_store = path
+        .strip_prefix("file:///nix/store/")
+        .is_some_and(|rest| !rest.contains('/'));
+    let unhashed = name
+        .split_once('-')
+        .filter(|&(hash, _)| in_store && hash.len() == 32)
+        .map_or(name, |(_, rest)| rest);
+    printable(unhashed)
 }
 
 pub fn display_identity(identity: &str) -> String {
@@ -370,3 +399,7 @@ pub fn shell_word(word: &str) -> String {
         format!("'{}'", word.replace('\'', "'\\''"))
     }
 }
+
+#[cfg(test)]
+#[path = "render_tests.rs"]
+mod tests;

@@ -9,6 +9,7 @@ use std::{
         File,
     },
     io::{
+        self,
         ErrorKind,
         Read as _,
         Write as _,
@@ -1184,7 +1185,7 @@ fn locked_tree_file(node: &LockedNode, path: &str) -> Result<Option<String>> {
     }
     let scratch = tempfile::tempdir()?;
     let root = match fetch_verified_tree_into(node, scratch.path()) {
-        Ok(root) => root.canonicalize()?,
+        Ok(root) => root,
         Err(err) => {
             return Err(match sparse_failure.map(|why| one_line(&why.to_string())) {
                 Some(why) if !report_line(&err).contains(&why) => {
@@ -1194,18 +1195,33 @@ fn locked_tree_file(node: &LockedNode, path: &str) -> Result<Option<String>> {
             });
         },
     };
-    let file = match root.join(path).canonicalize() {
-        Ok(file) => file,
-        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(None),
-        Err(err) => return Err(err).with_context(|| format!("resolve {path}")).erase(),
-    };
-    if !file.starts_with(&root) {
-        bail!("{path} links outside the locked tree");
-    }
-    fs::read_to_string(&file)
-        .map(Some)
+    read_in_tree(&root, path)
         .with_context(|| format!("read {path}"))
         .erase()
+}
+
+/// `path` in the tree at `tree`, [`None`] when either doesn't exist; a
+/// symlink is followed only while it stays inside the tree, so a source
+/// can't have tack read a file of the user's
+pub fn read_in_tree(tree: &Path, path: &str) -> io::Result<Option<String>> {
+    let Some(root) = found(tree.canonicalize())? else {
+        return Ok(None);
+    };
+    let Some(file) = found(root.join(path).canonicalize())? else {
+        return Ok(None);
+    };
+    if !file.starts_with(&root) {
+        return Err(io::Error::other(format!("{path} links outside its tree")));
+    }
+    found(fs::read_to_string(file))
+}
+
+fn found<T>(result: io::Result<T>) -> io::Result<Option<T>> {
+    match result {
+        Ok(value) => Ok(Some(value)),
+        Err(err) if err.kind() == ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(err),
+    }
 }
 
 pub fn forge_raw_file(forge: &Forge, rev: &str, path: &str) -> FetchResult<String> {

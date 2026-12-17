@@ -403,6 +403,94 @@ impl FlakeLock {
             .get_key_value(name)
             .map(|(stored, node)| (stored.as_str(), node))
     }
+
+    /// where a relative `path` node is, as nix and the resolver have it: a
+    /// path in the flake its `parent` names, the flake owning the lock by
+    /// default, in that flake's source, where the owning flake is at
+    /// `owner_dir`. [`None`] for any other node
+    pub fn relative_place(&self, node: &str, owner_dir: &str) -> Option<RelativePlace<'_>> {
+        self.place(node, owner_dir, 0)
+    }
+
+    fn place(&self, node: &str, owner_dir: &str, hops: usize) -> Option<RelativePlace<'_>> {
+        let flake_node = self.nodes.get(node)?;
+        let LockedNode::Path {
+            ref path,
+            ref extra,
+            ..
+        } = *flake_node.locked.known()?
+        else {
+            return None;
+        };
+        if path.starts_with('/') {
+            return None;
+        }
+        let dir = extra.get("dir").and_then(Value::as_str).unwrap_or_default();
+        let mut visited = Vec::new();
+        let spec = FlakeInputRef::Follows(flake_node.parent.clone());
+        let parent = self
+            .resolve_ref(&spec, &mut visited)
+            .and_then(|name| self.nodes.get_key_value(name))
+            .map(|(name, _)| name.as_str());
+        let (base, mut parts) = match parent {
+            Some(name) if name == self.root => (PlaceBase::Owner, Some(tree_parts(owner_dir))),
+            // a parent that is itself a relative path is a path in its own
+            Some(name) if hops < MAX_PARENT_HOPS => {
+                self.place(name, owner_dir, hops + 1).map_or_else(
+                    || {
+                        let subdir = self.locked(name).and_then(LockedNode::dir);
+                        (
+                            PlaceBase::Node(name),
+                            Some(tree_parts(subdir.unwrap_or_default())),
+                        )
+                    },
+                    |place| (place.base, place.parts),
+                )
+            },
+            Some(_) | None => return None,
+        };
+        for part in format!("{path}/{dir}").split('/') {
+            parts = parts.and_then(|mut inside| {
+                match part {
+                    "" | "." => {},
+                    ".." => {
+                        inside.pop()?;
+                    },
+                    _ => inside.push(part.to_owned()),
+                }
+                Some(inside)
+            });
+        }
+        Some(RelativePlace { base, parts })
+    }
+}
+
+/// how far a chain of relative `path` nodes is followed to its parents
+const MAX_PARENT_HOPS: usize = 64;
+
+fn tree_parts(path: &str) -> Vec<String> {
+    path.split('/')
+        .filter(|part| !part.is_empty() && *part != ".")
+        .map(str::to_owned)
+        .collect()
+}
+
+/// where a relative `path` node of a flake.lock is
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RelativePlace<'a> {
+    /// the source it is a path in
+    pub base:  PlaceBase<'a>,
+    /// its path from that source's top, the base's own dir included; [`None`]
+    /// when its `..` leaves the source, which the resolver refuses
+    pub parts: Option<Vec<String>>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlaceBase<'a> {
+    /// the source of the flake owning the lock, from that flake's own dir
+    Owner,
+    /// the source of another node of the lock, by its name
+    Node(&'a str),
 }
 
 #[derive(Debug, Deserialize)]
@@ -411,6 +499,10 @@ pub struct FlakeNode {
     locked: LockedEntry,
     #[serde(default)]
     inputs: BTreeMap<String, FlakeInputRef>,
+    /// the input path of the flake a relative `path` node is a path in;
+    /// the flake owning the lock when it's absent or `[]`
+    #[serde(default)]
+    parent: Vec<String>,
 }
 
 impl FlakeNode {
@@ -900,6 +992,12 @@ impl LockedNode {
             | Self::Indirect { .. }
             | Self::Path { .. } => {},
         }
+    }
+
+    /// a `path` relative to the flake or project holding it, so a
+    /// different directory in each: no source to compare across them
+    pub fn is_relative_path(&self) -> bool {
+        matches!(*self, Self::Path { ref path, .. } if !path.starts_with('/'))
     }
 
     pub fn forge_rev(&self) -> Option<&str> {

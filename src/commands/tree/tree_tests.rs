@@ -374,3 +374,90 @@ fn top_level_follows_show_where_they_are_rewired_to() {
     assert_eq!(view::rewired_target(&pins, "a/n"), None);
     assert_eq!(view::rewired_target(&pins, "a"), None);
 }
+
+/// every input's url, depth first
+fn all_urls(inputs: &[TreeInput]) -> Vec<String> {
+    inputs
+        .iter()
+        .flat_map(|input| {
+            let mut found = Vec::new();
+            if let TreeTarget::Locked { ref source, .. } = input.target {
+                found.push(source.url.clone());
+            }
+            found.extend(all_urls(children(input)));
+            found
+        })
+        .collect()
+}
+
+fn relative(path: &str, parent: &[&str]) -> Value {
+    json!({"locked": {"type": "path", "path": path}, "parent": parent})
+}
+
+/// nix locks a relative `path:` input relative to the flake its `parent`
+/// names, and the resolver reads it there, in that flake's source: tree
+/// shows it there, as a path from the flake holding the lock, and warns of
+/// one whose `..` leaves the source, which the resolver refuses
+#[test]
+fn relative_paths_show_where_the_resolver_reads_them() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut nodes = Map::new();
+    nodes.insert(
+        "root".to_owned(),
+        json!({"inputs": {"sub": "sub", "up": "up", "esc": "esc", "gh": "gh"}}),
+    );
+    nodes.insert(
+        "sub".to_owned(),
+        json!({
+            "locked": {"type": "path", "path": "./sub"},
+            "inputs": {"leaf": "leaf"},
+        }),
+    );
+    nodes.insert("leaf".to_owned(), relative("./leaf", &["sub"]));
+    // inside the source, though above the flake in `d`
+    nodes.insert("up".to_owned(), relative("../shared", &[]));
+    nodes.insert("esc".to_owned(), relative("../../escape", &[]));
+    let mut in_gh = github("u");
+    in_gh["dir"] = json!("nested");
+    nodes.insert(
+        "gh".to_owned(),
+        json!({"locked": in_gh, "inputs": {"a": "a"}}),
+    );
+    nodes.insert("a".to_owned(), relative("./a", &["gh"]));
+    let lock = json!({"version": 7_u8, "root": "root", "nodes": nodes});
+    fs::create_dir_all(tmp.path().join("c/d")).unwrap();
+    fs::write(tmp.path().join("c/d/flake.lock"), lock.to_string()).unwrap();
+    let input = pin("[inputs.c]\nurl = \"path:./c\"\ndir = \"d\"\n");
+    let tack_dir = tmp.path().join(".tack");
+    fs::create_dir_all(&tack_dir).unwrap();
+
+    let (tree, warnings) = tree_of(
+        &input,
+        &json!({"c": {"type": "path", "path": "../c"}}),
+        &tack_dir,
+    );
+
+    assert_eq!(all_urls(&tree.inputs), [
+        "path:../../escape",
+        "github:o/u?dir=nested",
+        "github:o/u?dir=nested/a",
+        "path:./sub",
+        "path:./sub/leaf",
+        "path:../shared",
+    ]);
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(
+        warnings[0].starts_with("c: flake.lock node 'esc' is path:../../escape, which leaves"),
+        "{warnings:?}"
+    );
+}
+
+#[test]
+fn relative_paths_are_written_from_the_flakes_dir() {
+    let parts = |path: &str| path.split('/').map(str::to_owned).collect::<Vec<_>>();
+    assert_eq!(relative_path("", &parts("sub/leaf")), "./sub/leaf");
+    assert_eq!(relative_path("d", &parts("d/x")), "./x");
+    assert_eq!(relative_path("d/e", &parts("d/y")), "../y");
+    assert_eq!(relative_path("d", &[]), "..");
+    assert_eq!(relative_path("d", &parts("d")), ".");
+}

@@ -15,12 +15,14 @@ use misstep::{
 use serde::Deserialize;
 
 use crate::{
+    fetch,
     pins::{
         self,
         AddInputOpts,
         PinType,
         PinsDoc,
     },
+    render,
     source::{
         FlakeQuery,
         Source,
@@ -40,21 +42,21 @@ fn import(starter: &str, inputs: BTreeMap<String, FlakeInput>) -> Result<(PinsDo
     let mut pending = Vec::new();
     for (name, input) in inputs {
         if pins::is_reserved(&name) {
-            eprintln!("tack: input '{name}' is reserved by tack, skipped");
+            note(&format!("input '{name}' is reserved by tack, skipped"));
             continue;
         }
         if !pins::is_plain_name(&name) {
-            eprintln!("tack: input '{name}' can't be a pin name, skipped");
+            note(&format!("input '{name}' can't be a pin name, skipped"));
             continue;
         }
         if doc.has_input(&name) {
-            eprintln!("tack: input '{name}' already in pins.toml, skipped");
+            note(&format!("input '{name}' already in pins.toml, skipped"));
             continue;
         }
         let Some(written) = input.url.as_deref() else {
             match input.follows {
                 Some(target) if !target.is_empty() => pending.push((name, target)),
-                _ => eprintln!("tack: input '{name}' has no url, skipped"),
+                _ => note(&format!("input '{name}' has no url, skipped")),
             }
             continue;
         };
@@ -65,10 +67,10 @@ fn import(starter: &str, inputs: BTreeMap<String, FlakeInput>) -> Result<(PinsDo
         if input.pin_type() == PinType::Flake
             && matches!(Source::parse_unchecked(&query.url), Ok(Source::File { .. }))
         {
-            eprintln!(
-                "tack: input '{name}' is one file, which has no flake.nix, skipped: set `flake = \
-                 false` on it in flake.nix"
-            );
+            note(&format!(
+                "input '{name}' is one file, which has no flake.nix, skipped: set `flake = false` \
+                 on it in flake.nix"
+            ));
             continue;
         }
         let follows = input.follows();
@@ -81,6 +83,13 @@ fn import(starter: &str, inputs: BTreeMap<String, FlakeInput>) -> Result<(PinsDo
             tag:        None,
             tags_from:  None,
         })?;
+        // a load's own checks, such as a `dir` that leaves its source, so
+        // convert writes no pins.toml tack can't load
+        if let Err(err) = doc.inputs() {
+            doc.remove_input(&name);
+            note(&format!("{}, skipped", fetch::report_line(&err)));
+            continue;
+        }
         added += 1;
     }
     added += add_top_follows(&mut doc, pending)?;
@@ -97,10 +106,10 @@ fn pinnable(name: &str, written: &str) -> Option<String> {
         match resolve_indirect(written) {
             Ok(url) => url,
             Err(why) => {
-                eprintln!(
-                    "tack: input '{name}' names the registry's '{written}', which {why}, skipped: \
-                     write the url it stands for in flake.nix"
-                );
+                note(&format!(
+                    "input '{name}' names the registry's '{written}', which {why}, skipped: write \
+                     the url it stands for in flake.nix"
+                ));
                 return None;
             },
         }
@@ -113,14 +122,14 @@ fn pinnable(name: &str, written: &str) -> Option<String> {
         url.clone()
     };
     if Source::parse_unchecked(&FlakeQuery::of(&url).url).is_err() {
-        eprintln!(
-            "tack: input '{name}' is {what}, which tack can't pin, skipped: drop it, or write it \
+        note(&format!(
+            "input '{name}' is {what}, which tack can't pin, skipped: drop it, or write it \
              as a url tack can pin, such as a git+https:// one"
-        );
+        ));
         return None;
     }
     if indirect {
-        eprintln!("tack: input '{name}' is {what}, pinned as that url");
+        note(&format!("input '{name}' is {what}, pinned as that url"));
     }
     Some(url)
 }
@@ -184,9 +193,18 @@ fn add_top_follows(doc: &mut PinsDoc, mut pending: Vec<(String, String)>) -> Res
         }
     }
     for (name, target) in pending {
-        eprintln!("tack: input '{name}' follows '{target}', which doesn't resolve, skipped");
+        note(&format!(
+            "input '{name}' follows '{target}', which doesn't resolve, skipped"
+        ));
     }
     Ok(added)
+}
+
+/// a note on what convert did with an input, whose name and url come from
+/// the flake, and a reason maybe from nix, so it prints only what a terminal
+/// shows as text
+fn note(text: &str) {
+    eprintln!("tack: {}", render::printable(text));
 }
 
 fn eval_inputs(flake_path: &Path) -> Result<BTreeMap<String, FlakeInput>> {
