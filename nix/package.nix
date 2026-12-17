@@ -41,10 +41,10 @@ rustPlatform.buildRustPackage {
     in
     ''
       installShellCompletion --cmd tack \
-        --bash    <(COMPLETE=bash ${tack}) \
-        --zsh     <(COMPLETE=zsh  ${tack}) \
-        --fish    <(COMPLETE=fish ${tack}) \
-        --nushell <(COMPLETE=nu   ${tack})
+        --bash    <(${tack} completion bash) \
+        --zsh     <(${tack} completion zsh) \
+        --fish    <(${tack} completion fish) \
+        --nushell <(${tack} completion nu)
     ''
   );
 
