@@ -4,6 +4,10 @@ use std::{
         BTreeSet,
     },
     fs,
+    process::{
+        Command,
+        Stdio,
+    },
 };
 
 use super::*;
@@ -108,4 +112,19 @@ fn top_follow_path_refreshes_a_managed_resolver() {
 #[test]
 fn top_follow_of_a_whole_pin_leaves_the_resolver_alone() {
     assert_ne!(add_top_follow_to("upstream"), resolver::RESOLVER_NIX);
+}
+
+/// whether nix runs here, as it doesn't in the nix build sandbox, where a
+/// test that needs it is skipped
+pub(super) fn nix_or_skip() -> bool {
+    let found = Command::new("nix")
+        .arg("--version")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success());
+    if !found {
+        eprintln!("skipping: nix isn't on PATH, as in the nix build sandbox");
+    }
+    found
 }

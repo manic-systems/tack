@@ -2,8 +2,17 @@
 
 use std::{
     borrow::Cow,
-    collections::BTreeSet,
+    collections::{
+        BTreeMap,
+        BTreeSet,
+    },
+    fs,
+    io::Write as _,
     mem,
+    process::{
+        Command,
+        Stdio,
+    },
 };
 
 use misstep::Result;
@@ -105,15 +114,25 @@ pub fn fetch_input(
     name: &str,
     pin_type: PinType,
     unpack: Option<Unpack>,
-    submodules: bool,
-    patched: bool,
+    fetch_as: FetchAs<'_>,
     expanded: &str,
-    dir: Option<&str>,
 ) -> Result<FetchedPin> {
+    let FetchAs {
+        submodules,
+        patched,
+        dir,
+    } = fetch_as;
     match pin_type {
         PinType::Fixed => fetch::fetch_fixed_pin(name, expanded, unpack),
         PinType::Flake | PinType::Fetch => {
-            let fetched = fetch::fetch_pin(&expanded.parse::<Source>()?, submodules, patched)?;
+            let source = expanded.parse::<Source>()?;
+            let mut fetched = fetch::fetch_pin(&source, submodules, patched)?;
+            // nix fetches a flake that sets `inputs.self.submodules = true`
+            // with its submodules and checks the narHash against that, so
+            // it's locked with them too
+            if pin_type == PinType::Flake && !submodules && wants_submodules(&fetched, dir) {
+                fetched = fetch::fetch_pin(&source, true, patched)?;
+            }
             if patched {
                 return Ok(fetched);
             }
@@ -125,6 +144,74 @@ pub fn fetch_input(
             })
         },
     }
+}
+
+/// how [`fetch_input`] fetches a pin
+#[derive(Clone, Copy)]
+pub struct FetchAs<'a> {
+    pub submodules: bool,
+    pub patched:    bool,
+    /// where the pin's flake.nix is in its source
+    pub dir:        Option<&'a str>,
+}
+
+impl<'a> FetchAs<'a> {
+    fn of(input: &'a pins::Input) -> Self {
+        Self {
+            submodules: input.submodules,
+            patched:    !input.patches.is_empty(),
+            dir:        input.dir.as_deref(),
+        }
+    }
+}
+
+/// whether a fetched flake's flake.nix sets `inputs.self.submodules = true`,
+/// for a source nix could fetch with its submodules
+fn wants_submodules(fetched: &FetchedPin, dir: Option<&str>) -> bool {
+    if !matches!(
+        *fetched.node(),
+        LockedNode::Git { .. } | LockedNode::Github { .. } | LockedNode::Gitlab { .. }
+    ) {
+        return false;
+    }
+    let path = dir.map_or_else(|| "flake.nix".to_owned(), |sub| format!("{sub}/flake.nix"));
+    let text = fetched.tree().map_or_else(
+        || fetch::locked_file(fetched.node(), &path).ok().flatten(),
+        |tree| fs::read_to_string(tree.root().join(&path)).ok(),
+    );
+    text.is_some_and(|flake| declares_self_submodules(&flake))
+}
+
+/// whether a flake.nix sets `inputs.self.submodules = true`, as nix reads it;
+/// one that doesn't evaluate reads as not, as nix then refuses it anyway
+fn declares_self_submodules(flake: &str) -> bool {
+    // the eval only for a flake that could say so
+    if !(flake.contains("self") && flake.contains("submodules")) {
+        return false;
+    }
+    let Ok(mut file) = tempfile::Builder::new().suffix(".nix").tempfile() else {
+        return false;
+    };
+    if file.write_all(flake.as_bytes()).is_err() {
+        return false;
+    }
+    Command::new("nix")
+        .args([
+            "--extra-experimental-features",
+            "nix-command",
+            "eval",
+            "--json",
+            "--file",
+        ])
+        .arg(file.path())
+        .args([
+            "--apply",
+            "flake: (flake.inputs.self or { }).submodules or false",
+        ])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .is_ok_and(|out| out.status.success() && out.stdout.trim_ascii() == b"true")
 }
 
 struct PinResolution {
@@ -234,6 +321,7 @@ fn check_signers(
                 signer: signer.to_string(),
                 keys: keyring.keys_digest(signer),
                 since,
+                extra: BTreeMap::new(),
             })
         },
         Err(err) => {
@@ -342,10 +430,8 @@ fn classify(
         &input.name,
         input.pin_type,
         input.unpack,
-        input.submodules,
-        !input.patches.is_empty(),
+        FetchAs::of(input),
         expanded,
-        input.dir.as_deref(),
     ) {
         Ok(fetched) => fetched,
         Err(err) => return PinResolution::failed(&err, warning),
@@ -635,14 +721,19 @@ fn locked_from_source(input: &pins::Input, source: Option<&Source>, node: &Locke
         return true;
     }
     match *declared {
-        Source::Tarball { .. } | Source::Path { .. } => return true,
+        Source::Tarball { .. } | Source::File { .. } | Source::Path { .. } => return true,
         Source::Github { .. } | Source::Gitlab { .. } | Source::Git { .. } => {},
     }
     let locks_as_git = input.submodules || matches!(*declared, Source::Git { .. });
     let kind_matches = match *node {
-        LockedNode::Git { submodules, .. } => locks_as_git && submodules == input.submodules,
+        // a flake's own `inputs.self.submodules` locks it with them, though
+        // the pin doesn't ask for them
+        LockedNode::Git { submodules, .. } => {
+            (locks_as_git && submodules == input.submodules) || (submodules && !input.submodules)
+        },
         LockedNode::Github { .. } | LockedNode::Gitlab { .. } => !locks_as_git,
         LockedNode::Tarball { .. }
+        | LockedNode::File { .. }
         | LockedNode::Fixed { .. }
         | LockedNode::Indirect { .. }
         | LockedNode::Path { .. } => false,
@@ -658,6 +749,7 @@ fn locked_url(node: Option<&LockedNode>) -> Option<&str> {
             | &LockedNode::Gitlab { .. }
             | &LockedNode::Git { .. }
             | &LockedNode::Tarball { .. }
+            | &LockedNode::File { .. }
             | &LockedNode::Indirect { .. }
             | &LockedNode::Path { .. },
         )
@@ -829,6 +921,7 @@ fn comparable_rev(node: &LockedNode) -> Option<&str> {
         | LockedNode::Gitlab { rev: None, .. }
         | LockedNode::Git { rev: None, .. }
         | LockedNode::Tarball { rev: None, .. }
+        | LockedNode::File { .. }
         | LockedNode::Fixed { .. }
         | LockedNode::Indirect { .. }
         | LockedNode::Path { .. } => None,
@@ -1193,3 +1286,7 @@ pub(super) fn look(
 
     Ok(LookReport { pins, warnings })
 }
+
+#[cfg(test)]
+#[path = "core_tests.rs"]
+mod tests;

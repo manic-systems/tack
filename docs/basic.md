@@ -19,7 +19,7 @@ this creates a `.tack` folder, containing:
 
 if you want to define a flake, include the `--flake` flag, and tack will add a pre-wired flake that consumes your tack pins.
 
-if you already have a flake defined, you can use `--convert` to automatically convert your flake pins to tack.
+if you already have a flake defined, you can use `--convert` to automatically convert your flake pins to tack. it reads `flake.nix`, not `flake.lock`, so the first `tack update` locks each pin at its latest revision. a registry name such as `nixpkgs` becomes the url `nix registry resolve` gives for it, and an input tack can't pin, such as a `sourcehut:` one, is skipped with a note on what to do.
 
 if you'd prefer to wire inputs manually, a bare `import ./.tack` is adequate.
 

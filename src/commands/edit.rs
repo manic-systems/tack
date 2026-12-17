@@ -47,23 +47,22 @@ pub fn add(project: &Project, args: &AddArgs) -> Result<()> {
         url: ref given_url,
         pin_type: asked_type,
         unpack,
-        ref dir,
-        submodules,
         ref follows,
         ref template,
         ref tags_from,
+        // dir and submodules come with the url's own, from url_fields
+        ..
     } = *args;
-    let Some(url) = given_url.as_deref() else {
+    let Some(written) = given_url.as_deref() else {
         return add_top_follow(project, args);
     };
     pins::check_name(name)?;
     let mut doc = project.load_pins()?;
     let pin_type = asked_type.map_or_else(|| doc.default_type(), Ok)?;
     check_free(&doc, name)?;
-    let expanded = doc.shorturls().expand(url)?;
-    if let Ok(parsed) = Source::parse_unchecked(&expanded) {
-        parsed.full_rev(&expanded)?;
-    }
+    let (url, dir, submodules) = url_fields(args, pin_type, written)?;
+    let expanded = doc.shorturls().expand(&url)?;
+    check_source(name, pin_type, &expanded)?;
     if pin_type == PinType::Fixed && (template.is_some() || tag::names_asset(&expanded)) {
         if template.is_none() {
             user_bail!("placeholders like {{tag}} in a fixed pin's url need --tag to fill them");
@@ -78,7 +77,7 @@ pub fn add(project: &Project, args: &AddArgs) -> Result<()> {
         }
         resolver::ensure(project, &[(name, resolver::TAG), (name, resolver::VERSION)])?;
     }
-    doc.add_input(name, url, &pins::AddInputOpts {
+    doc.add_input(name, &url, &pins::AddInputOpts {
         pin_type,
         unpack,
         dir: dir.as_deref(),
@@ -93,26 +92,25 @@ pub fn add(project: &Project, args: &AddArgs) -> Result<()> {
         .into_iter()
         .find(|input| input.name == *name)
         .and_then(|input| input.tag);
-    project.save_pins(&doc)?;
 
     let localized = source::localize_path_url_with_warning(&expanded, project.dir());
     if let Some(warning) = localized.warning {
         eprintln!("tack: {warning}");
     }
     let fetched = tag::follow(name, follow.as_ref(), &localized.url).and_then(|followed| {
-        update::fetch_input(
-            name,
-            pin_type,
-            unpack,
+        let fetch_as = update::FetchAs {
             submodules,
-            false,
-            &followed.url,
-            dir.as_deref(),
-        )
-        .map(|pin| (pin, followed.tag))
+            patched: false,
+            dir: dir.as_deref(),
+        };
+        update::fetch_input(name, pin_type, unpack, fetch_as, &followed.url)
+            .map(|pin| (pin, followed.tag))
     });
+    // pins.toml is saved only with the lock entry, so a pin that can't be
+    // locked isn't kept
     match fetched {
         Ok((fetched_pin, chosen)) => {
+            project.save_pins(&doc)?;
             let (node, identity) = fetched_pin.into_parts();
             let date = Dates::between(None, &node).new.map(render::date);
             let mut lk = project.load_lock()?;
@@ -134,13 +132,50 @@ pub fn add(project: &Project, args: &AddArgs) -> Result<()> {
             }
         },
         Err(err) => {
+            print_fetch_warnings();
             let why = fetch::report_line(&err);
-            println!("added {name} to pins.toml, but locking failed: {why}");
-            println!("  fix the url and run `tack update {name}`");
+            user_bail!(
+                "can't lock {name}, so it wasn't added; fix the url and add it again: {why}"
+            );
         },
     }
+    print_fetch_warnings();
+    Ok(())
+}
+
+/// prints, once each, what fetching warned about
+fn print_fetch_warnings() {
     for warning in fetch::drain_fetch_warnings() {
         eprintln!("tack: {warning}");
+    }
+}
+
+/// the url a pin keeps, and its `dir` and `submodules`: in a flake url they
+/// are the pin's own fields, as Nix reads them out of its query, while a
+/// fixed pin's url is a plain download, so it keeps its query
+fn url_fields(
+    args: &AddArgs,
+    pin_type: PinType,
+    written: &str,
+) -> Result<(String, Option<String>, bool)> {
+    if pin_type == PinType::Fixed {
+        return Ok((written.to_owned(), args.dir.clone(), args.submodules));
+    }
+    let query = source::FlakeQuery::of(written);
+    let dir = query
+        .dir_with(&args.name, args.dir.as_deref())?
+        .map(ToOwned::to_owned);
+    let submodules = query.submodules_with(&args.name, args.submodules.then_some(true))?;
+    Ok((query.url, dir, submodules))
+}
+
+/// what the url's source can't be, checked before anything is fetched
+fn check_source(name: &str, pin_type: PinType, expanded: &str) -> Result<()> {
+    if let Ok(parsed) = Source::parse_unchecked(expanded) {
+        parsed.full_rev(expanded)?;
+        if pin_type == PinType::Flake && matches!(parsed, Source::File { .. }) {
+            user_bail!("'{name}' is one file, which has no flake.nix: add it with --fetch");
+        }
     }
     Ok(())
 }
@@ -296,3 +331,7 @@ pub fn set_frozen(project: &Project, names: &[String], frozen: bool) -> Result<(
     }
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "edit_tests.rs"]
+mod tests;

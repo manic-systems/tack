@@ -2,6 +2,7 @@
 
 use std::{
     borrow::Cow,
+    collections::BTreeMap,
     ffi::OsStr,
     fs::{
         self,
@@ -216,6 +217,7 @@ impl FetchedPin {
             Archive {
                 hash:     download.sha256,
                 out_hash: download.out_hash,
+                extra:    BTreeMap::new(),
             }
         }));
         self
@@ -223,6 +225,14 @@ impl FetchedPin {
 
     pub const fn take_tree(&mut self) -> Option<FetchedTree> {
         self.tree.take()
+    }
+
+    pub const fn tree(&self) -> Option<&FetchedTree> {
+        self.tree.as_ref()
+    }
+
+    pub const fn node(&self) -> &LockedNode {
+        &self.node
     }
 
     pub fn into_parts(self) -> (LockedNode, FetchIdentity) {
@@ -293,7 +303,8 @@ pub(super) fn current_rev(source: &Source) -> Result<String> {
                 .with_context(|| format!("probe {url}"))?;
             Ok(immutable_url_of(&resp, immutable, url))
         },
-        Source::Path { ref path } => Ok(path.clone()),
+        // a file is its url, fetched again only when that changes
+        Source::File { ref url } | Source::Path { path: ref url } => Ok(url.clone()),
     }
 }
 
@@ -335,7 +346,7 @@ fn tag_remote(source: &Source) -> Result<String> {
                 .url
                 .into_owned()
         },
-        Source::Tarball { .. } | Source::Path { .. } => {
+        Source::Tarball { .. } | Source::File { .. } | Source::Path { .. } => {
             user_bail!("tag following needs a github, gitlab, or git source")
         },
     })
@@ -491,7 +502,10 @@ pub fn fetch_locked_tree_into(node: &LockedNode, dir: &Path) -> Result<PathBuf> 
             let resolved_rev = locked_rev.as_deref().context("gitlab node missing rev")?;
             gitlab::download_archive(host, owner, repo, resolved_rev, dir)
         },
-        LockedNode::Fixed { .. } | LockedNode::Indirect { .. } | LockedNode::Path { .. } => {
+        LockedNode::File { .. }
+        | LockedNode::Fixed { .. }
+        | LockedNode::Indirect { .. }
+        | LockedNode::Path { .. } => {
             bail!("cannot inspect tree for lock type '{}'", node.kind())
         },
     }
@@ -547,6 +561,7 @@ pub fn fetch_tree_into(source: &Source, submodules: bool, dir: &Path) -> Result<
             unpack_tar_stream(resp.body_mut().as_reader(), format, dir)
         },
         Source::Path { .. } => bail!("cannot fetch a tree for a local path pin"),
+        Source::File { .. } => bail!("cannot fetch a tree for a file pin"),
     }
 }
 
@@ -630,6 +645,7 @@ pub fn fetch_pin(source: &Source, submodules: bool, patched: bool) -> Result<Fet
             };
             Ok(downloaded.with_tree(dir, root))
         },
+        Source::File { ref url } => fetch_file_pin(url),
         // a path is locked as where it is, with one stat to see it's there
         // and never a walk of its tree, which on a big checkout cost a stat
         // of every file and failed on any unreadable dir in it
@@ -644,6 +660,20 @@ pub fn fetch_pin(source: &Source, submodules: bool, patched: bool) -> Result<Fet
             Ok(FetchedPin::path(node, path.clone()))
         },
     }
+}
+
+/// nix locks a file as it fetches one, so it locks it here too
+fn fetch_file_pin(url: &str) -> Result<FetchedPin> {
+    let tree = nix::fetch_tree(&TreeAttrs::File { url })
+        .with_context(|| format!("fetch the file {url} with nix"))?;
+    let node = LockedNode::File {
+        url:           url.to_owned(),
+        nar_hash:      Some(tree.nar_hash),
+        // nix gives a local file none, as flake.lock then has it
+        last_modified: (tree.last_modified != 0).then_some(tree.last_modified),
+        extra:         BTreeMap::new(),
+    };
+    Ok(FetchedPin::immutable_url(node, url.to_owned()))
 }
 
 /// whether a pin's tree has a tack project where the resolver looks for
@@ -687,7 +717,9 @@ fn downgrade_forge_for_submodules(source: &Source, submodules: bool) -> Cow<'_, 
                 rev:  rev.clone(),
             })
         },
-        Source::Git { .. } | Source::Tarball { .. } | Source::Path { .. } => Cow::Borrowed(source),
+        Source::Git { .. } | Source::Tarball { .. } | Source::File { .. } | Source::Path { .. } => {
+            Cow::Borrowed(source)
+        },
     }
 }
 
@@ -794,6 +826,7 @@ fn git_pin_from_checkout(
         Source::Github { .. }
         | Source::Gitlab { .. }
         | Source::Tarball { .. }
+        | Source::File { .. }
         | Source::Path { .. } => {
             bail!("non-git source cannot be locked from git checkout")
         },
@@ -991,6 +1024,7 @@ fn commit_url(node: &LockedNode) -> Option<(String, &str)> {
         | LockedNode::Gitlab { rev: None, .. }
         | LockedNode::Git { rev: None, .. }
         | LockedNode::Tarball { .. }
+        | LockedNode::File { .. }
         | LockedNode::Fixed { .. }
         | LockedNode::Indirect { .. }
         | LockedNode::Path { .. } => return None,
