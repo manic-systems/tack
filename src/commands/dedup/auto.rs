@@ -15,16 +15,23 @@ use std::{
     path::Path,
 };
 
+use misstep::ResultExt as _;
 use serde::{
     Deserialize,
     Serialize,
 };
 
-use super::scan::{
-    FlakeVisit,
-    FollowPolicy,
-    OmitPolicy,
-    walk_flake_lock,
+use super::{
+    super::local::{
+        self,
+        PinSource,
+    },
+    scan::{
+        FlakeVisit,
+        FollowPolicy,
+        OmitPolicy,
+        walk_flake_lock,
+    },
 };
 use crate::{
     dispatcher,
@@ -33,6 +40,7 @@ use crate::{
         CompareStatus,
         compare_planner::CompareSession,
     },
+    history::HistoryStore,
     lock::{
         self,
         LockedNode,
@@ -41,7 +49,10 @@ use crate::{
         self,
         PinType,
     },
-    project::write_atomic,
+    project::{
+        Project,
+        write_atomic,
+    },
     render::printable,
     scan_diagnostic::{
         ScanDiagnostic,
@@ -149,8 +160,13 @@ impl SeedMemo {
             .iter()
             .filter(|inp| inp.pin_type == PinType::Flake)
             .filter_map(|inp| {
-                let identity = lock.get(&inp.name)?.resolved_identity()?;
-                Some((inp.name.clone(), identity.into_string()))
+                let mut identity = lock.get(&inp.name)?.resolved_identity()?.into_string();
+                // a patch can change the flake.lock seeding reads
+                if let Some(tree) = lock.patched(&inp.name) {
+                    identity.push('#');
+                    identity.push_str(&tree.nar_hash);
+                }
+                Some((inp.name.clone(), identity))
             })
             .collect();
 
@@ -253,9 +269,19 @@ pub fn auto_dedup_scoped(
     all_follow: &BTreeMap<String, String>,
     lock: &mut lock::LockFile,
     only: &[String],
-    seed_memo: &Path,
+    project: &Project,
 ) -> AutoDedupReport {
-    auto_dedup_inner(inputs, all_follow, lock, Some(only), seed_memo)
+    let seed_memo = HistoryStore::for_project(project)
+        .state_dir()
+        .join("unseeded-follows.json");
+    auto_dedup_inner(
+        inputs,
+        all_follow,
+        lock,
+        Some(only),
+        &seed_memo,
+        project.dir(),
+    )
 }
 
 fn auto_dedup_inner(
@@ -264,6 +290,7 @@ fn auto_dedup_inner(
     lock: &mut lock::LockFile,
     only: Option<&[String]>,
     seed_memo: &Path,
+    tack_dir: &Path,
 ) -> AutoDedupReport {
     let aliases = AutoFollowAliases::from_inputs(inputs, all_follow);
     let mut valid = inputs
@@ -298,7 +325,7 @@ fn auto_dedup_inner(
             }
         })
         .collect::<Vec<_>>();
-    let batches = scan_batches(scan_jobs, lock);
+    let batches = scan_batches(scan_jobs, lock, tack_dir);
     let mut observations = BTreeMap::<String, Vec<LockObservation>>::new();
     let mut scan_diagnostics = BTreeSet::<ScanDiagnostic>::new();
     for batch in batches {
@@ -357,6 +384,7 @@ fn auto_dedup_inner(
 fn scan_batches(
     jobs: Vec<(&pins::Input, &AutoFollowAliases)>,
     lock: &lock::LockFile,
+    tack_dir: &Path,
 ) -> Vec<ScanBatch> {
     let scan_jobs = jobs
         .into_iter()
@@ -365,7 +393,7 @@ fn scan_batches(
     dispatcher::ordered(
         scan_jobs,
         AUTO_DEDUP_SCAN_IN_FLIGHT,
-        |_, (input, aliases)| scan_input(input, aliases, lock),
+        |_, (input, aliases)| scan_input(input, aliases, lock, tack_dir),
     )
     .into_iter()
     .flatten()
@@ -376,14 +404,28 @@ fn scan_input(
     input: &pins::Input,
     aliases: &AutoFollowAliases,
     lock: &lock::LockFile,
+    tack_dir: &Path,
 ) -> Option<ScanBatch> {
     let node = lock.get(&input.name)?;
-    if matches!(node, LockedNode::Path { .. } | LockedNode::Indirect { .. }) {
-        return None;
-    }
     let path = vec![input.name.clone()];
     let mut batch = ScanBatch::default();
-    let raw_body = match fetch::locked_scan_file(node, ScanFile::FlakeLock.as_path()) {
+    // the resolver reads the flake in the pin's `dir`, not the source's top
+    let file = input.dir.as_deref().map_or_else(
+        || ScanFile::FlakeLock.as_path().to_owned(),
+        |subdir| format!("{subdir}/{}", ScanFile::FlakeLock.as_path()),
+    );
+    // update reports a patched tree it couldn't build, so an unpatched read
+    // needs no warning here
+    let read = match local::locate(input, node, lock, tack_dir).source {
+        PinSource::Local(root) => {
+            local::read_in_tree(&root, &file)
+                .with_context(|| format!("read {file} in {}", root.display()))
+                .erase()
+        },
+        PinSource::Locked(&(LockedNode::Path { .. } | LockedNode::Indirect { .. })) => return None,
+        PinSource::Locked(locked) => fetch::locked_scan_file(locked, &file),
+    };
+    let raw_body = match read {
         Ok(Some(raw)) => raw,
         Ok(None) => return None,
         Err(err) => {
@@ -417,7 +459,11 @@ fn scan_input(
     walk_flake_lock(&parsed, root, &path, &omit, &follow, |visit| {
         match visit {
             FlakeVisit::Locked { name, locked, .. } => {
-                if let Some(target) = aliases.target_for(name) {
+                // an auto pin is the source's top, which a flake in a
+                // directory of it isn't
+                if locked.dir().is_none()
+                    && let Some(target) = aliases.target_for(name)
+                {
                     batch
                         .observations
                         .push((target.clone(), LockObservation::from(locked.clone())));
@@ -434,16 +480,20 @@ fn scan_input(
     Some(batch)
 }
 
-/// fetch method affects the nar
+/// the observations of the first's source, as its kind locks it, and in its
+/// directory: a flake in another directory of a source is another flake,
+/// so not a copy of it
 fn restrict_to_seed_identity(observations: &mut Vec<LockObservation>) {
     let Some(seed) = observations.first() else {
         return;
     };
     let reference_id = SourceId::from_locked(&seed.node);
     let reference_kind = discriminant(&seed.node);
+    let reference_dir = seed.node.dir().map(str::to_owned);
     observations.retain(|obs| {
         discriminant(&obs.node) == reference_kind
             && SourceId::from_locked(&obs.node) == reference_id
+            && obs.node.dir() == reference_dir.as_deref()
     });
 }
 
