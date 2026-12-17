@@ -74,7 +74,13 @@ pub(super) fn agent() -> &'static Agent {
         let config = TlsConfig::builder()
             .root_certs(RootCerts::new_with_certs(&system_root_certs()))
             .build();
-        Agent::config_builder().tls_config(config).build().into()
+        Agent::config_builder()
+            .tls_config(config)
+            // error statuses come back as responses so their body and rate-limit
+            // headers can explain the failure
+            .http_status_as_error(false)
+            .build()
+            .into()
     })
 }
 
@@ -133,6 +139,20 @@ impl HttpClient {
 
     pub(super) fn get(self, url: &str) -> RequestBuilder<WithoutBody> {
         Self::with_tack_headers(self.agent.get(url))
+    }
+
+    pub(super) fn call_ok(
+        self,
+        request: RequestBuilder<WithoutBody>,
+        what: &str,
+    ) -> FetchResult<Response<Body>> {
+        let mut resp = self
+            .call(request)
+            .map_err(|err| FetchError::from_ureq(err, what))?;
+        if !resp.status().is_success() {
+            return Err(FetchError::from_response(&mut resp, what));
+        }
+        Ok(resp)
     }
 
     pub(super) fn call(
@@ -207,7 +227,7 @@ impl HttpClient {
             } else {
                 self.agent.get(&current)
             };
-            let resp = extra_header::apply(
+            let mut resp = extra_header::apply(
                 Self::with_netrc(Self::with_tack_headers(request), &current),
                 &extra_header::for_url(&current, Reach::Scoped),
             )
@@ -215,12 +235,16 @@ impl HttpClient {
             .max_redirects(0)
             .build()
             .call()
-            .map_err(|err| with_netrc_hint(FetchError::from_ureq(err, &current)))?;
+            .map_err(|err| FetchError::from_ureq(err, &current))?;
             immutable = immutable.or_else(|| link_immutable_of(&resp));
-            let Some(location) = redirect_location(&resp) else {
-                return Ok((resp, immutable));
-            };
-            let Some(next) = resolve_location(&current, &location) else {
+            let Some(next) =
+                redirect_location(&resp).and_then(|location| resolve_location(&current, &location))
+            else {
+                if !resp.status().is_success() {
+                    return Err(with_netrc_hint(FetchError::from_response(
+                        &mut resp, &current,
+                    )));
+                }
                 return Ok((resp, immutable));
             };
             current = next;
@@ -250,8 +274,8 @@ impl HttpClient {
     }
 
     pub(super) fn call_netrc(self, url: &str) -> FetchResult<Response<Body>> {
-        self.call(self.get_netrc(url))
-            .map_err(|err| with_netrc_hint(FetchError::from_ureq(err, url)))
+        self.call_ok(self.get_netrc(url), url)
+            .map_err(with_netrc_hint)
     }
 
     fn with_netrc<B>(request: RequestBuilder<B>, url: &str) -> RequestBuilder<B> {
@@ -308,9 +332,7 @@ impl HttpClient {
             if let Some(timeout) = timeout_limit {
                 req = req.config().timeout_global(Some(timeout)).build();
             }
-            let mut resp = self
-                .call(req)
-                .map_err(|err| FetchError::from_ureq(err, url))?;
+            let mut resp = self.call_ok(req, url)?;
             let next = resp
                 .headers()
                 .get(LINK)
@@ -330,9 +352,7 @@ impl HttpClient {
                     .config()
                     .timeout_global(Some(DIFF_TIMEOUT))
                     .build();
-            let mut resp = self
-                .call(request)
-                .map_err(|err| FetchError::from_ureq(err, url))?;
+            let mut resp = self.call_ok(request, url)?;
             read_ok_body(&mut resp, url)
         })
     }
@@ -352,9 +372,7 @@ impl HttpClient {
             if let Some(timeout) = timeout_limit {
                 req = req.config().timeout_global(Some(timeout)).build();
             }
-            let mut resp = self
-                .call(req)
-                .map_err(|err| FetchError::from_ureq(err, url))?;
+            let mut resp = self.call_ok(req, url)?;
             let body = read_ok_body(&mut resp, url)?;
             serde_json::from_str::<T>(&body)
                 .map_err(|err| FetchError::Gitlab(format!("api {url}: invalid json: {err}")))
@@ -389,7 +407,8 @@ impl HttpClient {
                 let message = error.message();
                 if error.is_auth() {
                     return Err(FetchError::Auth {
-                        what: message.to_owned(),
+                        what:   message.to_owned(),
+                        reason: Some(message.to_owned()),
                     });
                 }
                 return Err(FetchError::Github(format!("graphql: {message}")));
@@ -417,9 +436,7 @@ impl HttpClient {
 
     fn read_text(self, request: RequestBuilder<WithoutBody>, url: &str) -> FetchResult<String> {
         let timed = request.config().timeout_global(Some(DIFF_TIMEOUT)).build();
-        let mut resp = self
-            .call(timed)
-            .map_err(|err| FetchError::from_ureq(err, url))?;
+        let mut resp = self.call_ok(timed, url)?;
         read_ok_body(&mut resp, url)
     }
 }
