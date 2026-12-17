@@ -22,9 +22,12 @@ use tempfile::NamedTempFile;
 use crate::{
     cli::SignerAction,
     error::user_bail,
-    fetch::github::{
-        self,
-        GithubUser,
+    fetch::{
+        github::{
+            self,
+            GithubUser,
+        },
+        report_line,
     },
     project::Project,
     render::printable,
@@ -133,7 +136,7 @@ fn remove_files(files: &[PathBuf]) {
 fn fingerprint_lines(dir: &Path, name: &SignerName, value: &str) -> Vec<String> {
     SignerKey::load(name, value, dir)
         .and_then(|key| key.fingerprints())
-        .unwrap_or_else(|err| vec![printable(&format!("{}  {err:#}", printable(value)))])
+        .unwrap_or_else(|err| vec![format!("{}  {}", printable(value), report_line(&err))])
 }
 
 fn print_fingerprints(dir: &Path, name: &SignerName, values: &[&str]) {

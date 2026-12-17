@@ -387,9 +387,11 @@ fn scan_input(
         Ok(Some(raw)) => raw,
         Ok(None) => return None,
         Err(err) => {
-            batch
-                .diagnostics
-                .insert(ScanDiagnostic::fetch(&path, ScanFile::FlakeLock, err));
+            batch.diagnostics.insert(ScanDiagnostic::fetch(
+                &path,
+                ScanFile::FlakeLock,
+                fetch::report_line(&err),
+            ));
             return Some(batch);
         },
     };

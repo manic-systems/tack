@@ -21,6 +21,7 @@ use super::{
 use crate::{
     cli::PatchAction,
     error::user_bail,
+    fetch::report_line,
     patched::{
         Mode,
         PatchedPin,
@@ -225,7 +226,7 @@ fn settle_selected(project: &Project, names: &[String], mode: Mode) -> Result<()
                 changed |= settled.record_into(&mut lock, &input.name);
             },
             Err(err) => {
-                eprintln!("tack: {}: {err:#}", input.name);
+                eprintln!("tack: {}: {}", input.name, report_line(&err));
                 failed += 1;
             },
         }

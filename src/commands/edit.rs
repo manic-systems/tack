@@ -100,8 +100,16 @@ pub fn add(project: &Project, args: &AddArgs) -> Result<()> {
         eprintln!("tack: {warning}");
     }
     let fetched = tag::follow(name, follow.as_ref(), &localized.url).and_then(|followed| {
-        update::fetch_input(name, pin_type, unpack, submodules, false, &followed.url)
-            .map(|pin| (pin, followed.tag))
+        update::fetch_input(
+            name,
+            pin_type,
+            unpack,
+            submodules,
+            false,
+            &followed.url,
+            dir.as_deref(),
+        )
+        .map(|pin| (pin, followed.tag))
     });
     match fetched {
         Ok((fetched_pin, chosen)) => {
@@ -126,7 +134,8 @@ pub fn add(project: &Project, args: &AddArgs) -> Result<()> {
             }
         },
         Err(err) => {
-            println!("added {name} to pins.toml, but locking failed: {err:#}");
+            let why = fetch::report_line(&err);
+            println!("added {name} to pins.toml, but locking failed: {why}");
             println!("  fix the url and run `tack update {name}`");
         },
     }

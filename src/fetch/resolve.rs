@@ -2,6 +2,7 @@
 
 use std::{
     borrow::Cow,
+    ffi::OsStr,
     fs::{
         self,
         File,
@@ -28,6 +29,7 @@ use misstep::{
     bail,
 };
 use pound::ArgValue as _;
+use serde::de::IgnoredAny;
 use tempfile::TempDir;
 use ureq::{
     Body,
@@ -54,6 +56,10 @@ use super::{
         record_token_hint,
         token_for_host,
     },
+    error::{
+        one_line,
+        report_line,
+    },
     forge,
     git,
     github,
@@ -72,7 +78,6 @@ use crate::{
     lock::{
         Archive,
         LockedNode,
-        PathFingerprint,
     },
     nar::{
         self,
@@ -190,17 +195,22 @@ impl FetchedPin {
         }
         if let Err(err) = StorePath::add_source(&tree.root) {
             record_fetch_warning(format!(
-                "could not add {name} to the nix store, the build will download it again: {err:#}"
+                "could not add {name} to the nix store, the build will download it again: {}",
+                report_line(&err)
             ));
         }
     }
 
-    pub fn offer_archive(mut self) -> Self {
+    /// `dir` is where the pin's tree is read from, as pins.toml has it
+    pub fn offer_archive(mut self, dir: Option<&str>) -> Self {
         let anonymous = matches!(self.node, LockedNode::Tarball { .. }) || self.node.is_public();
         let fit = self.download.take().filter(|download| {
             download.single_dir
                 && anonymous
-                && self.tree.as_ref().is_some_and(|tree| !has_tack(&tree.root))
+                && self
+                    .tree
+                    .as_ref()
+                    .is_some_and(|tree| !has_tack(&tree.root, dir))
         });
         self.node.set_archive(fit.map(|download| {
             Archive {
@@ -304,7 +314,8 @@ pub fn commit_times(source: &Source, revs: &[&str]) -> Option<Vec<i64>> {
     times
         .inspect_err(|err| {
             record_fetch_warning(format!(
-                "can't date the tags that tie on version, ranking them by name: {err:#}"
+                "can't date the tags that tie on version, ranking them by name: {}",
+                report_line(err)
             ));
         })
         .ok()
@@ -371,7 +382,7 @@ pub fn fetch_fixed_pin(name: &str, url: &str, unpack: Option<Unpack>) -> Result<
     // adding the file under that name fills its output and nix skips the
     // download, until a gc collects the unrooted path
     let stored = staged
-        .and_then(|(_dir, file, _)| StorePath::add_flat(&file).map_err(|err| format!("{err:#}")));
+        .and_then(|(_dir, file, _)| StorePath::add_flat(&file).map_err(|err| report_line(&err)));
     if let Err(err) = stored {
         record_fetch_warning(format!(
             "could not add {name} to the nix store, the build will download it again: {err}"
@@ -619,82 +630,30 @@ pub fn fetch_pin(source: &Source, submodules: bool, patched: bool) -> Result<Fet
             };
             Ok(downloaded.with_tree(dir, root))
         },
+        // a path is locked as where it is, with one stat to see it's there
+        // and never a walk of its tree, which on a big checkout cost a stat
+        // of every file and failed on any unreadable dir in it
         Source::Path { ref path } => {
             let target = Path::new(path);
-            let Some(fingerprint) = target
-                .is_absolute()
-                .then(|| path_fingerprint(target))
-                .transpose()
-                .with_context(|| format!("stat path pin {path}"))?
-            else {
-                return Ok(FetchedPin::path(
-                    LockedNode::new_path(path.clone(), None),
-                    path.clone(),
-                ));
+            let node = if target.is_absolute() {
+                let meta = fs::metadata(target).with_context(|| format!("stat path pin {path}"))?;
+                LockedNode::new_path_modified(path.clone(), meta.mtime())
+            } else {
+                LockedNode::new_path(path.clone(), None)
             };
-            let identity = path_fingerprint_identity(path, fingerprint);
-            Ok(FetchedPin::path(
-                LockedNode::new_path_with_fingerprint(path.clone(), fingerprint),
-                identity,
-            ))
+            Ok(FetchedPin::path(node, path.clone()))
         },
     }
 }
 
-fn has_tack(root: &Path) -> bool {
-    let mut pending = vec![root.to_path_buf()];
-    while let Some(dir) = pending.pop() {
-        if dir.join(".tack/pins.toml").exists() {
-            return true;
-        }
-        let Ok(entries) = fs::read_dir(&dir) else {
-            return true;
-        };
-        pending.extend(
-            entries
-                .flatten()
-                .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
-                .map(|entry| entry.path()),
-        );
-    }
-    false
-}
-
-fn path_fingerprint(root: &Path) -> Result<PathFingerprint> {
-    let mut fingerprint = PathFingerprint {
-        last_modified: 0,
-        mtime_nanos:   0,
-        tree_size:     0,
-        tree_entries:  0,
-    };
-    let mut pending = vec![root.to_path_buf()];
-
-    while let Some(path) = pending.pop() {
-        let meta = fs::symlink_metadata(&path)
-            .with_context(|| format!("stat path pin entry {}", path.display()))?;
-        fingerprint.tree_entries += 1;
-        fingerprint.tree_size = fingerprint.tree_size.saturating_add(meta.len());
-        let mtime_nanos = meta.mtime().saturating_mul(1_000_000_000) + meta.mtime_nsec();
-        fingerprint.mtime_nanos = fingerprint.mtime_nanos.max(mtime_nanos);
-        fingerprint.last_modified = fingerprint.last_modified.max(meta.mtime());
-
-        if meta.is_dir() {
-            for entry in fs::read_dir(&path)
-                .with_context(|| format!("read path pin dir {}", path.display()))?
-            {
-                pending.push(entry?.path());
-            }
-        }
-    }
-
-    Ok(fingerprint)
-}
-
-fn path_fingerprint_identity(path: &str, fingerprint: PathFingerprint) -> String {
-    format!(
-        "path:{path}:{}:{}:{}",
-        fingerprint.mtime_nanos, fingerprint.tree_size, fingerprint.tree_entries
-    )
+/// whether a pin's tree has a tack project where the resolver looks for
+/// one: at its root, or under its `dir`; never a search of the tree
+fn has_tack(root: &Path, dir: Option<&str>) -> bool {
+    let at_root = root.join(".tack/pins.toml").exists();
+    let in_dir = dir
+        .filter(|sub| !sub.is_empty())
+        .is_some_and(|sub| root.join(sub).join(".tack/pins.toml").exists());
+    at_root || in_dir
 }
 
 /// forge archives cannot represent submodules
@@ -780,7 +739,8 @@ pub(super) fn fetch_by_nix(attrs: &TreeAttrs<'_>, what: &str) -> Option<NixTree>
     nix::fetch_tree(attrs)
         .inspect_err(|err| {
             record_fetch_warning(format!(
-                "nix could not fetch {what}, so `nix build` will likely fail on it too: {err:#}"
+                "nix could not fetch {what}, so `nix build` will likely fail on it too: {}",
+                report_line(err)
             ));
         })
         .ok()
@@ -1106,11 +1066,19 @@ fn read_locked_file(node: &LockedNode, path: &str, full_tree: bool) -> Result<Op
     let mut anonymous_miss = None;
     if let (Some(forge), Some(rev)) = (Forge::from_locked(node), node.forge_rev()) {
         match forge_raw_file(&forge, rev, path) {
-            Ok(raw) => return Ok(Some(raw)),
-            Err(FetchError::NotFound { .. }) if !forge_miss_untrusted(&forge) => return Ok(None),
-            Err(FetchError::NotFound { .. }) => anonymous_miss = Some(forge),
-            // ssh remotes and private repos have no raw file url that answers
-            Err(_) => {},
+            Ok(raw) if reads_as_its_kind(path, &raw) => return Ok(Some(raw)),
+            // a repo that reads at this rev hides nothing, so its miss is
+            // real. One where nothing reads may be private, gone, or a forge
+            // whose raw files don't answer, so git asks the repo itself,
+            // which settles it either way, or fails saying why
+            Err(FetchError::NotFound { .. }) if repo_reads(&forge, rev, path) => return Ok(None),
+            Err(FetchError::NotFound { .. }) if forge_miss_untrusted(&forge) => {
+                anonymous_miss = Some(forge);
+            },
+            // ssh remotes and private repos have no raw file url that
+            // answers, and a symlinked file reads raw as its target's path,
+            // which the tree follows
+            Ok(_) | Err(_) => {},
         }
     }
     let found = if full_tree {
@@ -1122,6 +1090,29 @@ fn read_locked_file(node: &LockedNode, path: &str, full_tree: bool) -> Result<Op
         Some(forge) => found.with_context(|| private_repo_hint(forge.base())),
         None => found,
     }
+}
+
+/// whether `raw` parses as the kind of file `path` names, JSON or TOML, as
+/// a symlink's raw text, its target's path, doesn't
+fn reads_as_its_kind(path: &str, raw: &str) -> bool {
+    match Path::new(path).extension().and_then(OsStr::to_str) {
+        Some("json" | "lock") => serde_json::from_str::<IgnoredAny>(raw).is_ok(),
+        Some("toml") => raw.parse::<toml_edit::DocumentMut>().is_ok(),
+        _ => true,
+    }
+}
+
+/// whether a file most repos have, the `flake.nix` beside `path` or the
+/// README, reads raw at `rev`, so a miss of `path` there is believed
+fn repo_reads(forge: &Forge, rev: &str, path: &str) -> bool {
+    let dir = path
+        .split_once(".tack/")
+        .map_or_else(|| path.trim_end_matches("flake.lock"), |(dir, _)| dir);
+    let beside = format!("{dir}flake.nix");
+    [beside.as_str(), "README.md"]
+        .into_iter()
+        .filter(|&canary| canary != path)
+        .any(|canary| forge_raw_file(forge, rev, canary).is_ok())
 }
 
 pub fn private_repo_hint(base: &str) -> String {
@@ -1143,16 +1134,32 @@ fn sparse_file(node: &LockedNode, path: &str, anonymous_miss: bool) -> Result<Op
 }
 
 fn locked_tree_file(node: &LockedNode, path: &str) -> Result<Option<String>> {
-    if !path.contains('/')
-        && let Some(raw) = fetch_locked_scan_files(node, &[path])
-            .ok()
-            .flatten()
-            .and_then(|files| files.into_iter().next())
-    {
-        return Ok(raw);
+    // why git couldn't read it, when it tried and failed rather than having
+    // no way to, as that is often what says why the download fails too
+    let mut sparse_failure = None;
+    if !path.contains('/') {
+        match fetch_locked_scan_files(node, &[path]) {
+            Ok(Some(files)) => {
+                if let Some(raw) = files.into_iter().next() {
+                    return Ok(raw);
+                }
+            },
+            Ok(None) | Err(FetchError::SparseUnsupported(_)) => {},
+            Err(err) => sparse_failure = Some(err),
+        }
     }
     let scratch = tempfile::tempdir()?;
-    let root = fetch_verified_tree_into(node, scratch.path())?.canonicalize()?;
+    let root = match fetch_verified_tree_into(node, scratch.path()) {
+        Ok(root) => root.canonicalize()?,
+        Err(err) => {
+            return Err(match sparse_failure.map(|why| one_line(&why.to_string())) {
+                Some(why) if !report_line(&err).contains(&why) => {
+                    err.context(format!("{why}; then downloading the tree failed too"))
+                },
+                Some(_) | None => err,
+            });
+        },
+    };
     let file = match root.join(path).canonicalize() {
         Ok(file) => file,
         Err(err) if err.kind() == ErrorKind::NotFound => return Ok(None),

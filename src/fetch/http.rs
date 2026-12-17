@@ -15,7 +15,6 @@ use ureq::{
     Agent,
     Body,
     RequestBuilder,
-    config::RedirectAuthHeaders,
     http::{
         Method,
         Response,
@@ -142,7 +141,9 @@ impl HttpClient {
         self.call_reaching(request, Reach::Scoped)
     }
 
-    /// ureq forwards custom headers across redirects, so follow them by hand
+    /// ureq forwards custom headers across redirects and drops `Authorization`
+    /// even where the redirect keeps to its origin, as github's renamed repos
+    /// do, so follow them by hand
     pub(super) fn call_reaching(
         self,
         request: RequestBuilder<WithoutBody>,
@@ -152,7 +153,10 @@ impl HttpClient {
             return request.call();
         };
         let extra = extra_header::for_url(&start, reach);
-        if extra.is_empty() {
+        let authorized = request
+            .headers_ref()
+            .is_some_and(|headers| headers.contains_key(AUTHORIZATION));
+        if extra.is_empty() && !authorized {
             return request.call();
         }
         let head = request.method_ref() == Some(&Method::HEAD);
@@ -244,9 +248,6 @@ impl HttpClient {
     /// a plain url fetch authenticated from netrc, as nix's own fetchers do
     pub(super) fn get_netrc(self, url: &str) -> RequestBuilder<WithoutBody> {
         Self::with_netrc(self.get(url), url)
-            .config()
-            .redirect_auth_headers(RedirectAuthHeaders::SameHost)
-            .build()
     }
 
     pub(super) fn call_netrc(self, url: &str) -> FetchResult<Response<Body>> {
@@ -273,8 +274,9 @@ impl HttpClient {
         request.header(CONTENT_TYPE, APPLICATION_JSON)
     }
 
-    /// `Authorization` because ureq drops it on redirect, a custom header like
-    /// gitlab's `PRIVATE-TOKEN` would follow the redirect to any host
+    /// `Authorization` because [`Self::call`] keeps it only on redirects within
+    /// the origin, a custom header like gitlab's `PRIVATE-TOKEN` would follow
+    /// the redirect to any host
     pub(super) fn with_credential<B>(
         request: RequestBuilder<B>,
         credential: Credential,
@@ -532,3 +534,7 @@ fn resolve_location(base: &str, location: &str) -> Option<String> {
     let dir = stem.rsplit_once('/').map_or(stem, |(dir, _)| dir);
     Some(format!("{dir}/{location}"))
 }
+
+#[cfg(test)]
+#[path = "http_tests.rs"]
+mod tests;
