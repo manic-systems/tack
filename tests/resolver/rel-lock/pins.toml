@@ -1,0 +1,5 @@
+# SPDX-License-Identifier: EUPL-1.2
+
+# a flake whose flake.lock has a relative path input
+[inputs.rel]
+url = "path:../rel-flake"

@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: EUPL-1.2
+
+# a rule for tack inputs only, so p's flake input x is omitted like any other
+[all_follow]
+"tack:x" = "p/x"
+
+[omit_inputs]
+names = [ "x" ]
+
+[inputs.p]
+url = "path:../followed-flake"

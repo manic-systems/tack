@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: EUPL-1.2
+
+# every plain follows up's own tack pin plain, which the omit names too
+[all_follow]
+plain = "up/plain"
+
+[omit_inputs]
+names = [ "plain" ]
+
+[inputs.up]
+type = "fetch"
+url  = "path:../group-up"
+
+[inputs.other]
+type = "fetch"
+url  = "path:../group-up"

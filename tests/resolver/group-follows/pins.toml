@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: EUPL-1.2
+
+# a consumer rewiring the upstream's grouped pin
+[inputs.up]
+follows = { dep = "replacement" }
+type    = "fetch"
+url     = "path:../group-up"
+
+[inputs.replacement]
+type = "fetch"
+url  = "path:../replacement"
