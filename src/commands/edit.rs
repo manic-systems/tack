@@ -170,7 +170,12 @@ fn add_top_follow(project: &Project, args: &AddArgs) -> Result<()> {
     check_free(&doc, name)?;
     doc.add_top_follow(name, target)?;
     doc.inputs()?;
-    resolver::ensure(project, &[(name, resolver::TOP_FOLLOWS)])?;
+    let mut needs = vec![(name, resolver::TOP_FOLLOWS)];
+    // a path may walk into the followed pin's tack pins
+    if target.contains('/') {
+        needs.push((name, resolver::TACK_FOLLOWS));
+    }
+    resolver::ensure(project, &needs)?;
     project.save_pins(&doc)?;
     println!("added {name} -> {target}");
     Ok(())

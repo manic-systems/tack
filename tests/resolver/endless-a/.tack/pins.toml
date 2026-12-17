@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: EUPL-1.2
+
+# each pin's x follows the next lap's x, a chain no lap ever ends
+[tack]
+recomposable = true
+
+[inputs.hosts]
+follows = { x = "hosts/modules/x" }
+type    = "fetch"
+url     = "path:../../endless-b"
+
+[inputs.x]
+type = "fetch"
+url  = "path:../../original"

@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: EUPL-1.2
+
+# mutual path projects whose pins both carry follows, so no lap repeats a
+# position; every lap is the same, and the cycle ties after one
+[tack]
+recomposable = true
+
+[inputs.hosts]
+follows = { shared = "shared" }
+type    = "fetch"
+url     = "path:../../nest-hosts"
+
+[inputs.shared]
+type = "fetch"
+url  = "path:../../original"

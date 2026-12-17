@@ -69,7 +69,7 @@ pin names, group names and signer names all have rules.
 - pin names are **unique** across the whole file, including pins nested inside groups.
 - a **group name** and pin name can't collide.
 - a **signer name** may only use letters, digits, `-`, `_` and `.`.
-- `_meta`, `_patched`, `_nested` and `$declared` are **reserved names** for internal tack usage.
+- `_meta`, `_patched`, `_nested`, `__tack_nodes` and `$declared` are **reserved names** for internal tack usage.
 
 ## [tack]
 
@@ -236,6 +236,19 @@ the key is the name of one of this pin's own direct inputs (use [`[all_follow]`]
 
 the value is a pin name, optionally followed by `/`-separated inputs to walk into another pin's inputs (similar to flake follows).
 
+each input along the path is a tack or flake pin. when pin names collide between tack and flakes, tack is preferred by default, with a warning (none when the flake input is a [placeholder](#tack) for that pin). a `tack:` or `flake:` prefix on any input after the first picks a side:
+
+````toml
+[inputs.hypridle]
+url     = "gh:hyprwm/hypridle"
+follows = { nixpkgs = "hyprland/flake:nixpkgs", hyprlang = "hyprland/tack:hyprlang" }
+````
+
+tack pins are resolved using their own resolver. if it is marked [recomposable](#tack), it will also use your follows and omits. they're forwarded through at most 64 nested projects, so a nesting cycle whose follows never close stops there with an error.
+
+> [!NOTE]
+> a resolver of insufficient version will not offer its pins' inputs.
+
 values that go through a [top-level follow](#top-level-follows) are walked through to the real pin.
 
 ### top-level follows
@@ -246,6 +259,8 @@ when `follows` is a string instead of a table, the whole pin is taken from the s
 [inputs.nixpkgs]
 follows = "nixos-core/nixpkgs"
 ````
+
+the path is walked the same way as a [follows](#follows) table's values, through tack pins and flake inputs.
 
 it has no url (and no lock entry) of its own, no other options available, and can't be inside a [nested group](#groups).
 
@@ -479,6 +494,10 @@ the target syntax is identical to [`follows`](#follows), including input-type sc
 a target that isn't a top-level pin of yours is locked by `tack update` from the newest copy found in your pins' own lockfiles. see [dedup](advanced.md#dedup).
 
 opt out with [`exclude_follow`](#exclude_follow) at the pin or group level. a pin level `follows` overrides `all_follow`.
+
+a target that walks a path is resolved as it is without the rules onto it, so the walk can run through the very inputs those rules rewire. with `nixpkgs` following `nixos-core/base/nixpkgs`, `nixpkgs = "nixpkgs"` takes `base`'s own `nixpkgs`, and every input named `nixpkgs`, `nixos-core`'s and `base`'s included, then shares that one copy.
+
+a rule onto a pin itself, like `nixpkgs = "nixpkgs"` with a `nixpkgs` pin, doesn't apply to that pin's own inputs, which would follow it.
 
 ## [omit_inputs]
 

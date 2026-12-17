@@ -1,0 +1,17 @@
+# SPDX-License-Identifier: EUPL-1.2
+
+# dep runs through top's mid, which another rule rewires to other
+[all_follow]
+dep = "dep"
+mid = "other"
+
+[inputs.top]
+type = "fetch"
+url  = "path:../level1"
+
+[inputs.other]
+type = "fetch"
+url  = "path:../withdep"
+
+[inputs.dep]
+follows = "top/mid/dep"

@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: EUPL-1.2
+
+# as guard-fetch, through a flake pin's tack pins
+[all_follow]
+dep = "dep"
+
+[inputs.topflake]
+url = "path:../level-flake"
+
+[inputs.dep]
+follows = "topflake/mid/dep"

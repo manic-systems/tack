@@ -116,3 +116,80 @@ fn unknown_lock_types_stay_visible() {
 
     assert!(matches!(inputs[0].target, TreeTarget::Unknown(ref kind) if kind == "sourcehut"));
 }
+
+fn pin(name: &str) -> pins::Input {
+    pins::Input {
+        name:        name.to_owned(),
+        url:         format!("github:o/{name}"),
+        submodules:  false,
+        pin_type:    PinType::Flake,
+        unpack:      None,
+        dir:         None,
+        follows:     BTreeMap::new(),
+        excludes:    BTreeSet::new(),
+        omit_inputs: BTreeSet::new(),
+        keep_inputs: BTreeSet::new(),
+        signers:     Vec::new(),
+        patches:     Vec::new(),
+        tag:         None,
+        group:       None,
+        frozen:      None,
+        build_fetch: None,
+    }
+}
+
+fn find<'a>(inputs: &'a [TreeInput], name: &str) -> &'a TreeInput {
+    inputs.iter().find(|input| input.name == name).unwrap()
+}
+
+/// a lock whose root has its own `dep` and a `mid` with one
+fn dep_lock() -> FlakeLock {
+    let mut nodes = Map::new();
+    nodes.insert(
+        "root".to_owned(),
+        json!({"inputs": {"dep": "own", "mid": "mid"}}),
+    );
+    nodes.insert("own".to_owned(), json!({"locked": github("own")}));
+    nodes.insert(
+        "mid".to_owned(),
+        json!({"locked": github("mid"), "inputs": {"dep": "target"}}),
+    );
+    nodes.insert("target".to_owned(), json!({"locked": github("target")}));
+    flake_lock(&nodes)
+}
+
+fn wired(lock: &FlakeLock, target: &str) -> Vec<TreeInput> {
+    let all_follow = BTreeMap::from([("dep".to_owned(), target.to_owned())]);
+    let input = pin("p");
+    let omit = BTreeSet::new();
+    Walk::new(lock, Wiring::for_pin(&input, &all_follow, &omit)).inputs(lock.root(), 0)
+}
+
+fn follows(shown: &TreeInput, target: &str) -> bool {
+    matches!(shown.target, TreeTarget::FollowsPin(ref pin) if pin == target)
+}
+
+#[test]
+fn all_follow_onto_a_path_rewires_it_everywhere() {
+    let lock = dep_lock();
+    let inputs = wired(&lock, "p/mid/dep");
+
+    // the target resolves without the rule, so its own path is rewired too
+    assert!(follows(find(&inputs, "dep"), "p/mid/dep"));
+    assert!(follows(
+        find(children(find(&inputs, "mid")), "dep"),
+        "p/mid/dep"
+    ));
+}
+
+#[test]
+fn all_follow_onto_a_pin_skips_its_own_inputs() {
+    let lock = dep_lock();
+    let inputs = wired(&lock, "p");
+
+    assert!(matches!(
+        find(&inputs, "dep").target,
+        TreeTarget::Locked { .. }
+    ));
+    assert!(follows(find(children(find(&inputs, "mid")), "dep"), "p"));
+}

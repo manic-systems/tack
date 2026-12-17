@@ -1,10 +1,16 @@
-use std::collections::{
-    BTreeMap,
-    BTreeSet,
+use std::{
+    collections::{
+        BTreeMap,
+        BTreeSet,
+    },
+    fs,
 };
 
 use super::*;
-use crate::pins::PinType;
+use crate::{
+    pins::PinType,
+    resolver,
+};
 
 fn inputs(names: &[&str]) -> Vec<pins::Input> {
     names
@@ -64,4 +70,42 @@ fn exclude_outranks_a_pin_named_on_the_same_run() {
         selected(&all, &["nixpkgs", "home-manager"], &["nixpkgs"]),
         ["home-manager"]
     );
+}
+
+fn add_top_follow_to(target: &str) -> String {
+    let tmp = tempfile::tempdir().unwrap();
+    let project = Project::at(tmp.path().to_path_buf());
+    fs::write(
+        project.pins_path(),
+        "[inputs.upstream]\nurl = \"github:example/upstream\"\n",
+    )
+    .unwrap();
+    let old = resolver::RESOLVER_NIX.replacen(&format!(" {}", resolver::TACK_FOLLOWS), "", 1);
+    fs::write(project.resolver_path(), old).unwrap();
+    add(&project, &AddArgs {
+        name:       "nixpkgs".to_owned(),
+        url:        None,
+        pin_type:   None,
+        unpack:     None,
+        dir:        None,
+        submodules: false,
+        follows:    vec![(target.to_owned(), target.to_owned())],
+        template:   None,
+        tags_from:  None,
+    })
+    .unwrap();
+    fs::read_to_string(project.resolver_path()).unwrap()
+}
+
+#[test]
+fn top_follow_path_refreshes_a_managed_resolver() {
+    assert_eq!(
+        add_top_follow_to("upstream/nixpkgs"),
+        resolver::RESOLVER_NIX
+    );
+}
+
+#[test]
+fn top_follow_of_a_whole_pin_leaves_the_resolver_alone() {
+    assert_ne!(add_top_follow_to("upstream"), resolver::RESOLVER_NIX);
 }
