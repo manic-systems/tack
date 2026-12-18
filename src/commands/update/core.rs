@@ -134,7 +134,7 @@ struct PinResolution {
     /// the tag a pin with a template resolved to
     tag:      Option<String>,
     drift:    bool,
-    warning:  Option<String>,
+    warnings: Vec<String>,
 }
 
 enum SignerMark {
@@ -189,13 +189,9 @@ fn check_signers(
     if let Some((_, name)) = listed
         && trusted.is_none()
     {
-        let warning = format!("{name}'s keys changed since the last verified commit");
-        resolution.warning = Some(
-            resolution
-                .warning
-                .take()
-                .map_or_else(|| warning.clone(), |prev| format!("{prev} {warning}")),
-        );
+        resolution.warnings.push(format!(
+            "{name}'s keys changed since the last verified commit"
+        ));
     }
     let anchor = old
         .filter(|prev| {
@@ -253,7 +249,7 @@ impl PinResolution {
         self
     }
 
-    fn failed(err: &misstep::Report, warning: Option<String>) -> Self {
+    fn failed(err: &misstep::Report, warnings: Vec<String>) -> Self {
         Self {
             outcome: UpdateOutcome::Failed(format!("{err:#}")),
             node: None,
@@ -261,7 +257,7 @@ impl PinResolution {
             patched: Settled::Current,
             tag: None,
             drift: false,
-            warning,
+            warnings,
         }
     }
 
@@ -273,11 +269,11 @@ impl PinResolution {
             patched:  Settled::Current,
             tag:      None,
             drift:    false,
-            warning:  None,
+            warnings: Vec::new(),
         }
     }
 
-    const fn unchanged(warning: Option<String>) -> Self {
+    const fn unchanged(warnings: Vec<String>) -> Self {
         Self {
             outcome: UpdateOutcome::Unchanged,
             node: None,
@@ -285,7 +281,7 @@ impl PinResolution {
             patched: Settled::Current,
             tag: None,
             drift: false,
-            warning,
+            warnings,
         }
     }
 
@@ -293,7 +289,7 @@ impl PinResolution {
         outcome: UpdateOutcome,
         node: LockedNode,
         accept: bool,
-        warning: Option<String>,
+        warnings: Vec<String>,
     ) -> Self {
         Self {
             outcome,
@@ -302,7 +298,7 @@ impl PinResolution {
             patched: Settled::Current,
             tag: None,
             drift: !accept,
-            warning,
+            warnings,
         }
     }
 }
@@ -313,7 +309,7 @@ fn classify(
     stale: bool,
     old: Option<&LockedNode>,
     accept: bool,
-    warning: Option<String>,
+    warnings: Vec<String>,
     session: &CompareSession,
 ) -> PinResolution {
     let source = expanded.parse::<Source>().ok();
@@ -334,7 +330,7 @@ fn classify(
         && !stale
         && old_identity.as_deref() == Some(current.rev.as_str())
     {
-        return PinResolution::unchanged(warning);
+        return PinResolution::unchanged(warnings);
     }
 
     let mut fetched = match fetch_input(
@@ -346,14 +342,14 @@ fn classify(
         expanded,
     ) {
         Ok(fetched) => fetched,
-        Err(err) => return PinResolution::failed(&err, warning),
+        Err(err) => return PinResolution::failed(&err, warnings),
     };
     let upstream = fetched.take_tree();
     let (node, identity) = fetched.into_parts();
     let new_identity = String::from(identity);
 
     if old == Some(&node) {
-        return PinResolution::unchanged(warning);
+        return PinResolution::unchanged(warnings);
     }
     if input.pin_type == PinType::Fixed
         && !stale
@@ -369,7 +365,7 @@ fn classify(
             },
             node,
             accept,
-            warning,
+            warnings,
         );
     }
     if !stale && old_identity.as_deref() == Some(new_identity.as_str()) {
@@ -381,10 +377,10 @@ fn classify(
                 },
                 node,
                 accept,
-                warning,
+                warnings,
             )
         } else {
-            PinResolution::unchanged(warning)
+            PinResolution::unchanged(warnings)
         };
     }
 
@@ -420,7 +416,7 @@ fn classify(
         patched: Settled::Current,
         tag: None,
         drift: false,
-        warning,
+        warnings,
     }
 }
 
@@ -466,7 +462,7 @@ impl PinRun<'_> {
         if freeze.is_some() && old.is_some() && hold.is_none() {
             let mut resolution = PinResolution::frozen();
             if stale {
-                resolution.warning = Some(format!(
+                resolution.warnings.push(format!(
                     "{0}: its url changed but it is frozen with no rev to relock at, run `tack \
                      update {0}` to move it",
                     input.name
@@ -484,6 +480,7 @@ impl PinRun<'_> {
             },
             None => tag::follow(&input.name, input.tag.as_ref(), &localized.url),
         };
+        let warnings = Vec::from_iter(localized.warning);
         let mut resolution = match target {
             // a fixed pin's asset only changes with its tag
             Ok(followed)
@@ -493,8 +490,7 @@ impl PinRun<'_> {
                     && followed.tag.is_some()
                     && followed.tag.as_deref() == lock.tag(&input.name) =>
             {
-                PinResolution::unchanged(localized.warning)
-                    .tagged(lock.tag(&input.name), followed.tag)
+                PinResolution::unchanged(warnings).tagged(lock.tag(&input.name), followed.tag)
             },
             Ok(followed) => {
                 classify(
@@ -503,12 +499,12 @@ impl PinRun<'_> {
                     stale,
                     old,
                     self.accept,
-                    localized.warning,
+                    warnings,
                     self.session,
                 )
                 .tagged(lock.tag(&input.name), followed.tag)
             },
-            Err(err) => PinResolution::failed(&err, localized.warning),
+            Err(err) => PinResolution::failed(&err, warnings),
         };
         let recorded = lock.signed_by(&input.name);
         let mut mark = check_signers(input, old, recorded, self.keyring, &mut resolution);
@@ -576,16 +572,10 @@ fn note_unfit(input: &pins::Input, old: Option<&LockedNode>, resolution: &mut Pi
     if !asked || !locked.archive_checked() || locked.archive().is_some() {
         return;
     }
-    let unfit = format!(
+    resolution.warnings.push(format!(
         "{}: cannot fetch at build time, falling back to eval",
         input.name
-    );
-    resolution.warning = Some(
-        resolution
-            .warning
-            .take()
-            .map_or_else(|| unfit.clone(), |prev| format!("{prev} {unfit}")),
-    );
+    ));
 }
 
 fn archive_missing(input: &pins::Input, node: &LockedNode) -> bool {
@@ -714,30 +704,23 @@ fn settle_patches(
                 | Settled::Dropped(_)
                 | Settled::Unpatched => None,
             };
-            let notes = rebuilt
-                .map(|reason| format!("{}: rebuilt its patched tree, {reason}", input.name))
-                .into_iter()
-                .chain(refreshed)
-                .chain(settled.dropped().iter().map(|source| {
-                    let local = input.patches.iter().any(|listed| {
-                        matches!(*listed, PatchSource::Local(_)) && listed.to_string() == *source
-                    });
-                    let kept = if local { ", the file is kept" } else { "" };
-                    format!(
-                        "{}: dropped {source}, its new rev already has it{kept}",
-                        input.name
-                    )
-                }))
-                .collect::<Vec<_>>();
-            if !notes.is_empty() {
-                let message = notes.join(" ");
-                resolution.warning = Some(
-                    resolution
-                        .warning
-                        .take()
-                        .map_or_else(|| message.clone(), |prev| format!("{prev} {message}")),
-                );
-            }
+            resolution.warnings.extend(
+                rebuilt
+                    .map(|reason| format!("{}: rebuilt its patched tree, {reason}", input.name))
+                    .into_iter()
+                    .chain(refreshed)
+                    .chain(settled.dropped().iter().map(|source| {
+                        let local = input.patches.iter().any(|listed| {
+                            matches!(*listed, PatchSource::Local(_))
+                                && listed.to_string() == *source
+                        });
+                        let kept = if local { ", the file is kept" } else { "" };
+                        format!(
+                            "{}: dropped {source}, its new rev already has it{kept}",
+                            input.name
+                        )
+                    })),
+            );
             resolution.patched = settled;
         },
         Err(err) => {
@@ -909,7 +892,7 @@ pub(super) fn update(
     let mut changed_names = Vec::new();
     let mut pins_changed = false;
     for (input, (mut resolution, mark, url)) in selected.iter().zip(resolutions) {
-        warnings.extend(resolution.warning.take());
+        warnings.append(&mut resolution.warnings);
         for source in resolution.patched.dropped() {
             pins_changed |= doc.remove_patch(&input.name, source)?;
         }
