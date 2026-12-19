@@ -558,8 +558,8 @@ impl PinsDoc {
 
     pub fn shorturls(&self) -> ShortUrls<'_> {
         let mut templates = BTreeMap::new();
-        if let Some(table) = self.doc.get("shorturls").and_then(Item::as_table) {
-            for (key, value) in table {
+        if let Some(table) = self.doc.get("shorturls").and_then(Item::as_table_like) {
+            for (key, value) in table.iter() {
                 if let Some(val) = value.as_str() {
                     templates.insert(key, val);
                 }
