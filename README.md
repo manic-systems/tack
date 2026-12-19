@@ -41,6 +41,10 @@ nix.settings = {
 };
 ```
 
+## nix modules
+
+the flake provides `nixosModules.default` and `darwinModules.default` (nix-darwin), both setting up `programs.tack`. see [obtaining tack](https://docs.manic.systems/tack/obtaining.html) for usage and the nixos-only conflict with the upstream module.
+
 ## license
 
 EUPL-1.2. see [LICENSE](LICENSE)

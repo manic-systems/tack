@@ -48,7 +48,21 @@
         description = "tack-wired flake, overridable via tackOverrides and flakeInputs";
       };
 
-      nixosModules.default = lib.modules.importApply ./nix/module.nix self;
+      nixosModules = {
+        default = lib.modules.importApply ./nix/module.nix {
+          inherit self;
+          class = "nixos";
+        };
+        tack = self.nixosModules.default;
+      };
+
+      darwinModules = {
+        default = lib.modules.importApply ./nix/module.nix {
+          inherit self;
+          class = "darwin";
+        };
+        tack = self.darwinModules.default;
+      };
 
       packages = forAllSystems (
         system:
@@ -129,6 +143,7 @@
             self.checks.${system}.fmt
             self.checks.${system}.clippy
             self.checks.${system}.resolver
+            self.checks.${system}.modules
           ];
 
           inherit (self.packages.${system}) tack;
@@ -155,6 +170,11 @@
           resolver =
             assert import ./tests/resolver;
             pkgs.runCommand "tack-resolver-check" { } ''
+              touch $out
+            '';
+          modules =
+            assert import ./tests/module { inherit lib pkgs self; };
+            pkgs.runCommand "tack-module-check" { } ''
               touch $out
             '';
           clippy = self.packages.${system}.tack.overrideAttrs (old: {
