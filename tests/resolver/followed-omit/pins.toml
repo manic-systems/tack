@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: EUPL-1.2
+
+# every x follows p's own x, which the omit names too: p keeps it for them
+[all_follow]
+x = "p/x"
+
+[omit_inputs]
+names = [ "x" ]
+
+[inputs.p]
+url = "path:../followed-flake"
+
+[inputs.q]
+url = "path:../followed-flake"

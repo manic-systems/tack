@@ -1,0 +1,49 @@
+{
+  "root": "root",
+  "version": 7,
+  "nodes": {
+    "root": {
+      "inputs": {
+        "esc": "esc",
+        "sub": "sub"
+      }
+    },
+    "sub": {
+      "inputs": {
+        "leaf": "leaf"
+      },
+      "locked": {
+        "type": "path",
+        "path": "./sub"
+      },
+      "original": {
+        "type": "path",
+        "path": "./sub"
+      },
+      "parent": [ ]
+    },
+    "leaf": {
+      "locked": {
+        "type": "path",
+        "path": "./leaf"
+      },
+      "original": {
+        "type": "path",
+        "path": "./leaf"
+      },
+      "parent": [ "sub" ]
+    },
+    "esc": {
+      "flake": false,
+      "locked": {
+        "type": "path",
+        "path": "../escape"
+      },
+      "original": {
+        "type": "path",
+        "path": "../escape"
+      },
+      "parent": [ ]
+    }
+  }
+}

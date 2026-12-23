@@ -171,4 +171,137 @@ assert
 assert !(builtins.tryEval (toString (import ./endless-a/.tack).hosts.x)).success;
 # one whose follows close stays well under it
 assert toString (import ./nest-modules/.tack).hosts.modules.hosts.shared == original;
+# pin follows that run through each other throw, naming the cycle, rather
+# than overflowing the stack; a chain through the same pins that ends resolves
+assert
+  let
+    cyclic = resolver { resolverDir = ./cycle-pins; };
+  in
+  !(builtins.tryEval (toString cyclic.p.immediate)).success
+  && !(builtins.tryEval (toString cyclic.r.immediate)).success
+  && toString cyclic.s.immediate == original;
+# a flake.lock follows of [ ] (`follows = ""`) is the flake owning the lock;
+# self-follows/flake.lock locks child by its nodes' store path
+assert
+  let
+    selfref = builtins.seq (builtins.path {
+      path = ./self-follows/nodes;
+      name = "source";
+    }) (resolver { resolverDir = ./self-lock; }).selfref;
+  in
+  toString selfref.child.up == toString ./self-follows && selfref.child.up.child ? up;
+# a relative path in a flake.lock is a path in the flake holding it, or in
+# the one its parent names, and may not leave that flake's source
+assert
+  let
+    rel = (resolver { resolverDir = ./rel-lock; }).rel;
+  in
+  toString rel.sub == toString ./rel-flake/sub
+  && toString rel.sub.leaf == toString ./rel-flake/sub/leaf
+  && !(builtins.tryEval (toString rel.inputs.esc)).success;
+# a flake.lock dir is a path in its node's source, and may not leave it
+assert
+  let
+    escape = builtins.seq (builtins.path {
+      path = ./self-follows/nodes;
+      name = "source";
+    }) (resolver { resolverDir = ./escape-lock; }).escape;
+  in
+  builtins.readFile "${escape.inside}/flake.nix"
+  == builtins.readFile ./self-follows/nodes/child/flake.nix
+  && !(builtins.tryEval (toString escape.esc)).success;
+# a root pin locked as nix's `file` type is fetched as nix does; marker's url
+# is original/marker's store path
+assert
+  let
+    files =
+      builtins.seq
+        (builtins.path {
+          path = ./original/marker;
+          name = "marker";
+        })
+        (resolver {
+          resolverDir = ./file-pin;
+        });
+  in
+  builtins.readFile files.empty == ""
+  && builtins.readFile files.marker == builtins.readFile ./original/marker
+  &&
+    files._meta.empty == {
+      type = "file";
+      url = "file:///dev/null";
+      narHash = "sha256-d6xi4mKdjkX2JFicDIv5niSzpyI0m/Hnm8GGAIU04kY=";
+    };
+# a consumer's rules name an upstream's pins as its resolver does: a grouped
+# pin by its own name, and never the group, which isn't a pin
+assert toString (resolver { resolverDir = ./group-follows; }).up.dep == replacement;
+assert
+  let
+    omitted = resolver { resolverDir = ./group-omit; };
+  in
+  omitted.up.dep == null
+  && omitted.up.plain == null
+  && !(omitted.up ? g)
+  && !(omitted.bygroup ? g)
+  && toString omitted.bygroup.dep == original;
+# a follow onto an upstream's top-level follow replaces that name alone
+assert
+  let
+    up = (resolver { resolverDir = ./alias-follows; }).up;
+  in
+  toString up.alias == replacement && toString up.real == toString ./withdep;
+# an input other pins follow survives an omit on its own side, so the
+# followers get it; followed-flake locks its inputs to lock-follows/nodes
+assert
+  let
+    nodes = toString (
+      builtins.path {
+        path = ./lock-follows/nodes;
+        name = "source";
+      }
+    );
+    flakes = resolver { resolverDir = ./followed-omit; };
+    scoped = resolver { resolverDir = ./followed-scoped; };
+    tacks = resolver { resolverDir = ./followed-tack; };
+  in
+  toString flakes.p.x == nodes
+  && toString flakes.q.x == nodes
+  && scoped.p.inputs.x == null
+  && toString tacks.up.plain == original
+  && toString tacks.other.plain == original;
+# a forced fetch_mode is forwarded to a recomposable fetch pin's resolver, as
+# to a flake pin's; with nothing to forward it's still the path
+assert
+  (resolver {
+    resolverDir = ./fetch-mode;
+    fetch_mode = "build";
+  }).up.policy.fetchMode == "build";
+assert builtins.typeOf (resolver { resolverDir = ./fetch-mode; }).up == "path";
+# a registry input, which only outputs names, is passed as nix passes it,
+# and `inputs.self` is no input
+assert
+  let
+    nodes = toString (
+      builtins.path {
+        path = ./lock-follows/nodes;
+        name = "source";
+      }
+    );
+    flakes = resolver { resolverDir = ./implicit-lock; };
+  in
+  toString flakes.implicit.x == nodes
+  && builtins.attrNames flakes.implicit.inputs == [ "x" ]
+  && builtins.attrNames flakes.selfinput.inputs == [ "x" ];
+# config that does nothing warns, and evaluates as it did; the warnings are
+# kept as data for these asserts
+assert
+  let
+    noop = resolver { resolverDir = ./noop; };
+    nodes = noop._patched.__tack_nodes;
+  in
+  toString noop.up.dep == replacement
+  && toString noop.up.plain == original
+  && builtins.length noop._patched.__tack_warnings == 1
+  && builtins.length nodes.up.warnings == 3
+  && builtins.length nodes.fx.warnings == 2;
 true

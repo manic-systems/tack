@@ -246,3 +246,46 @@ fn nested_keep_cannot_undo_consumer_omit() {
         InputDecision::Omit
     ));
 }
+
+#[test]
+fn level_rules_match_the_resolver() {
+    let (omit, follow) = policies("[inputs.top]\nurl = \"github:o/top\"\n", &["x"], &[
+        ("x", "top/x"),
+        ("y", "top"),
+        ("z", "top/x"),
+    ]);
+
+    // a rule onto a path applies on the pin's own level too, sharing the copy
+    // the resolver resolves without the rule
+    assert!(matches!(
+        decide_input(&omit, &follow, Side::Flake, "x", true),
+        InputDecision::Follow("top/x")
+    ));
+    // a rule onto the pin itself skips its own inputs, deeper ones follow it
+    assert!(matches!(
+        decide_input(&omit, &follow, Side::Flake, "y", true),
+        InputDecision::Traverse
+    ));
+    assert!(matches!(
+        decide_input(&omit, &follow, Side::Flake, "y", false),
+        InputDecision::Follow("top")
+    ));
+    assert!(matches!(
+        decide_input(&omit, &follow, Side::Flake, "z", true),
+        InputDecision::Follow("top/x")
+    ));
+}
+
+#[test]
+fn input_followed_into_survives_omit() {
+    let (omit, follow) = policies(
+        "[inputs.top]\nurl = \"github:o/top\"\nexclude_follow = [\"x\"]\n",
+        &["x"],
+        &[("x", "top/x")],
+    );
+
+    assert!(matches!(
+        decide_input(&omit, &follow, Side::Flake, "x", true),
+        InputDecision::Traverse
+    ));
+}

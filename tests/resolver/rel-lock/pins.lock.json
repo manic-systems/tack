@@ -1,0 +1,6 @@
+{
+  "rel": {
+    "type": "path",
+    "path": "../rel-flake"
+  }
+}

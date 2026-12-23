@@ -166,8 +166,8 @@ pub(super) struct FollowPolicy {
     inherited: BTreeMap<String, String>,
     level:     BTreeMap<String, String>,
     excludes:  BTreeSet<String>,
-    /// `pin/` for the pin these rules apply to, whose first level skips deep
-    /// rules into its own inputs as the resolver does
+    /// the pin these rules apply to, whose first level skips deep rules onto
+    /// the pin itself as the resolver does
     own:       String,
 }
 
@@ -178,7 +178,7 @@ impl FollowPolicy {
             inherited: BTreeMap::new(),
             level:     input.follows.clone(),
             excludes:  input.excludes.clone(),
-            own:       format!("{}/", input.name),
+            own:       input.name.clone(),
         }
     }
 
@@ -190,6 +190,8 @@ impl FollowPolicy {
         if at_level && let Some(target) = self.level.get(name).or_else(|| self.level.get(&scoped)) {
             return Some(target);
         }
+        // a rule onto a path resolves its target without the rule, so it
+        // rewires that path's own inputs too
         self.deep_target(side, name)
             .filter(|target| !(at_level && self.is_own(target)))
     }
@@ -200,11 +202,18 @@ impl FollowPolicy {
         at_level
             && self
                 .deep_rule(side, name)
-                .is_some_and(|target| self.is_own(target))
+                .is_some_and(|target| self.is_into_own(target))
     }
 
     fn is_own(&self, target: &str) -> bool {
-        !self.own.is_empty() && target.starts_with(&self.own)
+        !self.own.is_empty() && target == self.own
+    }
+
+    fn is_into_own(&self, target: &str) -> bool {
+        !self.own.is_empty()
+            && target
+                .strip_prefix(self.own.as_str())
+                .is_some_and(|rest| rest.starts_with('/'))
     }
 
     fn deep_target(&self, side: Side, name: &str) -> Option<&str> {
@@ -229,7 +238,7 @@ impl FollowPolicy {
             inherited: BTreeMap::new(),
             level:     BTreeMap::new(),
             excludes:  BTreeSet::new(),
-            own:       format!("{name}/"),
+            own:       name.to_owned(),
         }
     }
 
@@ -256,7 +265,7 @@ impl FollowPolicy {
                 .map(|(name, target)| (name.clone(), qualify(target)))
                 .collect(),
             excludes:  excludes.clone(),
-            own:       format!("{namespace}::{pin}/"),
+            own:       format!("{namespace}::{pin}"),
         }
     }
 

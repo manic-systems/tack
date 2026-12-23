@@ -1,0 +1,10 @@
+{
+  "dep": {
+    "type": "path",
+    "path": "../../original"
+  },
+  "plain": {
+    "type": "path",
+    "path": "../../original"
+  }
+}
