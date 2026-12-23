@@ -90,7 +90,10 @@ pub fn commits_between(
             forge::detect_git_url(url)
                 .map_or(Ok(None), |repo| forge::commit_log(&repo, old, new, limit))
         },
-        Source::Gitlab { .. } | Source::Tarball { .. } | Source::Path { .. } => Ok(None),
+        Source::Gitlab { .. }
+        | Source::Tarball { .. }
+        | Source::File { .. }
+        | Source::Path { .. } => Ok(None),
     }
 }
 

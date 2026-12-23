@@ -383,7 +383,7 @@ impl From<&LockedNode> for LockedSource {
                 ..
             } => format!("gitlab:{owner}/{repo}?host={host}"),
             LockedNode::Git { ref url, .. } => format!("git+{url}"),
-            LockedNode::Tarball { ref url, .. } => url.clone(),
+            LockedNode::Tarball { ref url, .. } | LockedNode::File { ref url, .. } => url.clone(),
             LockedNode::Path { ref path, .. } => format!("path:{path}"),
             LockedNode::Indirect { ref id, .. } => format!("flake:{id}"),
             LockedNode::Fixed { ref url, .. } => url.clone().unwrap_or_else(|| "fixed".to_owned()),

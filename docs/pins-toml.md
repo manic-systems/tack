@@ -181,6 +181,7 @@ on a fetch pin, follows and omits only reach into its `.tack`, and only when tha
 | `git+https://`, `git+ssh://`, `git+http://`, `git+file://` | `git+https://codeberg.org/owner/repo` | any git remote |
 | `https://`, `http://` | `https://example.com/src.tar.gz` | a tarball |
 | `path:` | `path:./vendor/thing`, `path:/srv/thing` | a local tree (recommended you use `git+file` instead, where possible) |
+| `file://`, `file+https://` | `file:///dev/null`, `file+https://example.com/notes.txt` | one file, not unpacked, locked as nix locks a `file` input; it has no `flake.nix`, so pin it with `type = "fetch"` |
 
 **queries**
 
@@ -218,9 +219,13 @@ per-pin type definitions override the global `type`.
 
 a subdirectory of the source to use as the root. for a flake pin, this should be wherever `flake.nix` is.
 
+`tack add` and `tack init --convert` take a `?dir=` in a flake or fetch pin's url into this field, as nix reads it, and `?submodules=1` into `submodules`. a field and a url that disagree are refused.
+
 ### submodules
 
 `true` fetches git submodules. github and gitlab pins with `submodules = true` are fetched over git instead of tarballed.
+
+a flake pin whose `flake.nix` sets `inputs.self.submodules = true` is locked with its submodules, as nix fetches it, without `submodules = true` here.
 
 ### follows
 

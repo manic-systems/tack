@@ -62,6 +62,8 @@ pub(super) enum TreeAttrs<'a> {
         submodules: bool,
         shallow:    bool,
     },
+    /// one file, not unpacked
+    File { url: &'a str },
 }
 
 #[derive(Deserialize)]
@@ -105,7 +107,7 @@ pub(super) fn seeds_store() -> bool {
 }
 
 pub(super) fn fetch_tree(attrs: &TreeAttrs<'_>) -> Result<NixTree> {
-    const EXPR: &str = r#"let tree = builtins.fetchTree (builtins.fromJSON (builtins.getEnv "TACK_FETCH_TREE")); in { inherit (tree) narHash lastModified; }"#;
+    const EXPR: &str = r#"let tree = builtins.fetchTree (builtins.fromJSON (builtins.getEnv "TACK_FETCH_TREE")); in { inherit (tree) narHash; lastModified = tree.lastModified or 0; }"#;
     // a stuck cache lock or ssh prompt would otherwise hold the whole update
     const TIMEOUT: Duration = Duration::from_mins(10);
 

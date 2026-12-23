@@ -69,7 +69,7 @@ impl From<Source> for SourceId {
                 host, owner, repo, ..
             } => Self::gitlab(&host, &owner, &repo),
             Source::Git { url, .. } => classify_git_url(&url),
-            Source::Tarball { url } => {
+            Source::Tarball { url } | Source::File { url } => {
                 Self::Tarball {
                     url: strip_query_fragment(&url).to_ascii_lowercase(),
                 }
@@ -117,7 +117,7 @@ impl SourceId {
                     path: path.to_ascii_lowercase(),
                 })
             },
-            LockedNode::Fixed { .. } => None,
+            LockedNode::File { .. } | LockedNode::Fixed { .. } => None,
         }
     }
 
