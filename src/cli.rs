@@ -1,7 +1,15 @@
 // SPDX-License-Identifier: EUPL-1.2
 
-use std::collections::BTreeSet;
+use std::{
+    collections::BTreeSet,
+    io::{
+        self,
+        Write as _,
+    },
+    process,
+};
 
+use caress::Shell;
 use pound::{
     Parse,
     complete::{
@@ -209,7 +217,7 @@ enum Cli {
         #[pound(long)]
         submodules: bool,
         /// follows child=parent (repeatable; a bare child follows its namesake)
-        #[pound(long)]
+        #[pound(long, complete = input_names)]
         follows:    Vec<String>,
         /// follow the newest tag matching a template like v{version}
         #[pound(long)]
@@ -276,6 +284,12 @@ enum Cli {
     },
     /// reapply an undone edit
     Redo,
+    /// print a shell completion script
+    Completion {
+        /// shell to print for: bash, zsh, fish, nu, elvish or powershell
+        #[pound(complete = shell_names)]
+        shell: Shell,
+    },
 }
 
 #[derive(Parse, Debug, PartialEq, Eq)]
@@ -300,6 +314,7 @@ pub enum PatchAction {
         #[pound(complete = input_names)]
         name:   String,
         /// the patch as listed in pins.toml
+        #[pound(complete = patch_sources)]
         source: String,
     },
 }
@@ -356,6 +371,34 @@ fn signer_names(_partial: &Partial<'_, '_>, _typed: &str) -> Vec<Candidate> {
                 .collect()
         })
         .unwrap_or_default()
+}
+
+/// the spellings [`caress::Shell`] accepts, with a friendlier name for `nu`
+fn shell_names(_partial: &Partial<'_, '_>, _typed: &str) -> Vec<Candidate> {
+    [
+        ("bash", "bash"),
+        ("zsh", "zsh"),
+        ("fish", "fish"),
+        ("nu", "nushell"),
+        ("elvish", "elvish"),
+        ("powershell", "powershell"),
+    ]
+    .into_iter()
+    .map(|(name, help)| Candidate::new(name).help(help))
+    .collect()
+}
+
+/// the patches the pin named earlier on the line declares in pins.toml
+fn patch_sources(partial: &Partial<'_, '_>, _typed: &str) -> Vec<Candidate> {
+    let Some(name) = partial.arg("name").and_then(|given| given.last()) else {
+        return Vec::new();
+    };
+    project_inputs()
+        .into_iter()
+        .filter(|input| input.name == name)
+        .flat_map(|input| input.patches)
+        .map(|patch| Candidate::new(patch.to_string()))
+        .collect()
 }
 
 impl Command {
@@ -427,8 +470,16 @@ impl Command {
 }
 
 impl From<Cli> for Command {
+    #[expect(
+        clippy::too_many_lines,
+        reason = "a flat mapping from the parser to the app command"
+    )]
     fn from(cli: Cli) -> Self {
         match cli {
+            Cli::Completion { shell } => {
+                let _write_result = write!(io::stdout(), "{}", shell.script("tack"));
+                process::exit(0);
+            },
             Cli::Init {
                 force,
                 resolver,
