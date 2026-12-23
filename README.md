@@ -3,6 +3,7 @@
 tack is a full-featured, user-focused pinning system for nix inputs.
 
 it provides:
+
 - declarative inputs from any nix-compatible source
 - easy and convenient management of updates and rollbacks
 - mechanisms for following branches, tags, fixed inputs
@@ -20,13 +21,14 @@ to learn more about what tack is and what it offers, check out the [documentatio
 The Nix package installs completions for Bash, Zsh, Fish and Nushell. To set
 completions up by hand, source the script tack prints.
 
-| shell  | setup                                                    |
-|--------|----------------------------------------------------------|
-| bash   | `source <(COMPLETE=bash tack)`                           |
-| zsh    | `COMPLETE=zsh tack > ~/.zfunc/_tack`, with it in `fpath` |
-| fish   | `COMPLETE=fish tack \| source`                           |
-| nu     | `COMPLETE=nu tack \| save tack.nu`, then `source` it     |
-| elvish | `eval (env COMPLETE=elvish tack \| slurp)`               |
+| shell      | setup                                                                 |
+| ---------- | --------------------------------------------------------------------- |
+| bash       | `source <(COMPLETE=bash tack)`                                        |
+| zsh        | `COMPLETE=zsh tack > ~/.zfunc/_tack`, with it in `fpath`              |
+| fish       | `COMPLETE=fish tack \| source`                                        |
+| nu         | `COMPLETE=nu tack \| save tack.nu`, then `source` it                  |
+| elvish     | `eval (env COMPLETE=elvish tack \| slurp)`                            |
+| powershell | `$env:COMPLETE='powershell'; tack \| Out-String \| Invoke-Expression` |
 
 ## binary cache
 
