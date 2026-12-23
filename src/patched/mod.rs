@@ -486,7 +486,7 @@ impl<'a> PatchedPin<'a> {
                 return Err(NotApplied {
                     patch:   source.clone(),
                     rejects: reject_note,
-                    cause:   format!("{err:#}"),
+                    cause:   fetch::report_line(&err),
                 }
                 .into());
             }
@@ -573,7 +573,8 @@ impl<'a> PatchedPin<'a> {
             ) => Err("but its pull request is still open".to_owned()),
             Err(err) => {
                 Err(format!(
-                    "but tack couldn't ask its forge whether it merged ({err:#})"
+                    "but tack couldn't ask its forge whether it merged ({})",
+                    fetch::report_line(&err)
                 ))
             },
         }
@@ -609,7 +610,7 @@ pub fn pull_patches(
             .and_then(|digest| digest.head.as_deref());
         match remote.pull_status(head, node, upstream) {
             Ok(found) => pulls.extend(found),
-            Err(err) => unchecked.push(format!("{written}: {err:#}")),
+            Err(err) => unchecked.push(format!("{written}: {}", fetch::report_line(&err))),
         }
     }
     (pulls, unchecked)

@@ -10,8 +10,11 @@ use super::{
     FetchError,
     FetchResult,
     NixConf,
+    git_helper_credential,
+    netrc_credential,
     run_credentials,
     scrape_nix_conf,
+    token_for_host,
 };
 
 fn label(credential: Credential) -> &'static str {
@@ -81,4 +84,16 @@ fn nix_conf_scrape_follows_include_and_later_lines_win() {
         conf.netrc_file.as_deref(),
         Some(Path::new("/run/secrets/netrc"))
     );
+}
+
+/// tests read no credential of the user's: not `GITHUB_TOKEN`, `GH_TOKEN` or
+/// `GITLAB_TOKEN`, not nix.conf's access-tokens, not `~/.netrc`, and not
+/// what their git credential helper gives
+#[test]
+fn tests_read_no_credential_of_the_users() {
+    for host in ["github.com", "gitlab.com", "example.com"] {
+        assert!(token_for_host(host).is_none(), "{host}");
+        assert!(netrc_credential(host).is_none(), "{host}");
+        assert!(git_helper_credential(host).is_none(), "{host}");
+    }
 }

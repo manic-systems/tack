@@ -15,12 +15,19 @@ pub struct ScanDiagnostic {
     kind: ScanDiagnosticKind,
 }
 
+/// an error as one line, by `Display`, never the alternate form, which gix
+/// makes its `Debug` tree; a report goes through [`fetch::report_line`]
+/// first, which keeps its contexts and root cause
+fn line(error: &impl Display) -> String {
+    fetch::one_line(&error.to_string())
+}
+
 impl ScanDiagnostic {
     pub fn fetch<E>(path: &[String], file: ScanFile, error: E) -> Self
     where
         E: Display,
     {
-        Self::new(path, file, ScanDiagnosticKind::Fetch(format!("{error:#}")))
+        Self::new(path, file, ScanDiagnosticKind::Fetch(line(&error)))
     }
 
     pub fn private_repo(path: &[String], file: ScanFile, base: &str) -> Self {
@@ -35,14 +42,14 @@ impl ScanDiagnostic {
     where
         E: Display,
     {
-        Self::new(path, file, ScanDiagnosticKind::Parse(format!("{error:#}")))
+        Self::new(path, file, ScanDiagnosticKind::Parse(line(&error)))
     }
 
     pub fn config<E>(path: &[String], file: ScanFile, error: E) -> Self
     where
         E: Display,
     {
-        Self::new(path, file, ScanDiagnosticKind::Config(format!("{error:#}")))
+        Self::new(path, file, ScanDiagnosticKind::Config(line(&error)))
     }
 
     pub fn truncated(path: &[String], file: ScanFile, limit: String) -> Self {

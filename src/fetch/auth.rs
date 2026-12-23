@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: EUPL-1.2
 
+#[cfg(test)] use std::cell::RefCell;
 use std::{
     collections::{
         BTreeSet,
@@ -8,6 +9,7 @@ use std::{
     env,
     fmt,
     fs,
+    iter,
     mem,
     net::IpAddr,
     path::{
@@ -31,6 +33,11 @@ use ureq::http::Uri;
 use super::error::{
     FetchError,
     FetchResult,
+    one_line,
+};
+use crate::render::{
+    printable,
+    without_userinfo,
 };
 
 pub(super) fn token_for_host(host: &str) -> Option<&'static str> {
@@ -64,7 +71,12 @@ fn gitlab_env_token() -> Option<&'static str> {
         .as_deref()
 }
 
+/// a credential from the environment; tests never read the user's, as they
+/// never run their credential helpers
 fn non_empty_env(key: &str) -> Option<String> {
+    if cfg!(test) {
+        return None;
+    }
     env::var(key).ok().filter(|value| !value.is_empty())
 }
 
@@ -88,7 +100,7 @@ fn nix_conf() -> &'static NixConf {
 }
 
 fn nix_conf_scrape_enabled() -> bool {
-    env_flag_enabled(env::var("TACK_NIX_CONF_TOKENS").ok().as_deref())
+    !cfg!(test) && env_flag_enabled(env::var("TACK_NIX_CONF_TOKENS").ok().as_deref())
 }
 
 pub(super) fn env_flag_enabled(value: Option<&str>) -> bool {
@@ -196,24 +208,50 @@ fn http_credentials() -> &'static Mutex<HashMap<String, Option<HttpCredential>>>
     CREDENTIALS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-pub(super) fn resolve_http_credential(host: &str) -> Option<HttpCredential> {
-    let mut guard = http_credentials()
+/// the credentials to send a request for the repo at `repo` on `host` with
+/// after a 401, in turn, each looked up only once the one before it is
+/// refused: the one the repo took before, nix.conf's token or netrc's
+/// login for the host, then what git's credential helpers give for the
+/// repo. None for a repo that refused them all before in this run. They're
+/// kept per repo, as a helper may answer each repo, or each port, of a host
+/// with its own, as git asks it with the repo's url
+pub(super) fn retry_credentials<'a>(
+    host: &'a str,
+    repo: &'a str,
+) -> impl Iterator<Item = HttpCredential> + 'a {
+    let cached = http_credentials()
         .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    if let Some(cached) = guard.get(host) {
-        return cached.clone();
-    }
-    let resolved = ladder_credential(host);
-    guard.insert(host.to_owned(), resolved.clone());
-    resolved
+        .unwrap_or_else(PoisonError::into_inner)
+        .get(&without_userinfo(repo))
+        .cloned();
+    let refused_all = matches!(cached, Some(None));
+    (!refused_all)
+        .then(move || {
+            cached
+                .flatten()
+                .into_iter()
+                .chain(iter::once_with(move || stored_credential(host)).flatten())
+                .chain(iter::once_with(move || git_helper_credential(repo)).flatten())
+        })
+        .into_iter()
+        .flatten()
 }
 
-fn ladder_credential(host: &str) -> Option<HttpCredential> {
+/// what the repo at `repo` took, sent first from now on, or [`None`] when it
+/// refused every credential, which then isn't sent or looked up again
+pub(super) fn settle_http_credential(repo: &str, taken: Option<HttpCredential>) {
+    http_credentials()
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .insert(without_userinfo(repo), taken);
+}
+
+fn stored_credential(host: &str) -> Option<HttpCredential> {
     #[cfg(test)]
     if let Some(seeded) = test_credential_override(host) {
         return Some(seeded);
     }
-    token_or_netrc_credential(host).or_else(|| git_helper_credential(host))
+    token_or_netrc_credential(host)
 }
 
 /// git only asks a credential helper after a 401, so a helper login must not
@@ -224,37 +262,44 @@ pub(super) fn token_or_netrc_credential(host: &str) -> Option<HttpCredential> {
         .or_else(|| netrc_credential(host))
 }
 
+// the git config a test's credential helper is in, none by default, so
+// `git_helper_credential` runs no helper
 #[cfg(test)]
-fn test_credential_override(host: &str) -> Option<HttpCredential> {
-    test_credentials()
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .get(host)
-        .cloned()
+thread_local! {
+    pub(super) static TEST_GIT_CONFIG: RefCell<Option<PathBuf>> = const {
+        RefCell::new(None)
+    };
 }
 
 #[cfg(test)]
-fn test_credentials() -> &'static Mutex<HashMap<String, HttpCredential>> {
-    static OVERRIDES: OnceLock<Mutex<HashMap<String, HttpCredential>>> = OnceLock::new();
-    OVERRIDES.get_or_init(|| Mutex::new(HashMap::new()))
+fn test_credential_override(host: &str) -> Option<HttpCredential> {
+    TEST_CREDENTIALS.with_borrow(|seeded| seeded.get(host).cloned())
+}
+
+// credentials a test seeds for a host, kept to its thread, as tests share
+// loopback hosts
+#[cfg(test)]
+thread_local! {
+    static TEST_CREDENTIALS: RefCell<HashMap<String, HttpCredential>> =
+        RefCell::new(HashMap::new());
 }
 
 #[cfg(test)]
 pub(super) fn seed_resolvable_credential(host: &str, username: &str, secret: &str) {
-    test_credentials()
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .insert(
+    TEST_CREDENTIALS.with_borrow_mut(|seeded| {
+        seeded.insert(
             host.to_owned(),
             HttpCredential::new(username.to_owned(), secret),
         );
+    });
 }
 
-pub(super) fn cached_http_credential(host: &str) -> Option<HttpCredential> {
+/// the credential [`resolve_http_credential`] found for the repo at `repo`
+pub(super) fn cached_http_credential(repo: &str) -> Option<HttpCredential> {
     http_credentials()
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
-        .get(host)
+        .get(&without_userinfo(repo))
         .cloned()
         .flatten()
 }
@@ -319,7 +364,10 @@ fn netrc_contents() -> &'static [String] {
                 .clone()
                 .unwrap_or_else(|| PathBuf::from("/etc/nix/netrc"))
         });
-        let home = etcetera::home_dir().ok().map(|dir| dir.join(".netrc"));
+        let home = etcetera::home_dir()
+            .ok()
+            .filter(|_| !cfg!(test))
+            .map(|dir| dir.join(".netrc"));
         nix.into_iter()
             .chain(home)
             .filter_map(|path| fs::read_to_string(path).ok())
@@ -385,8 +433,28 @@ fn netrc_tokens(contents: &str) -> Vec<String> {
     tokens
 }
 
-fn git_helper_credential(host: &str) -> Option<HttpCredential> {
-    let mut child = Command::new("git")
+/// what git's credential helpers give for the repo at `repo`, asked as git
+/// asks them, with the repo's url, so its scheme and port, and
+/// `credential.useHttpPath` and config scoped to a url, apply as they do to
+/// git. A helper may answer with a `host` or `url` of its own, a login
+/// page's, say, which git ignores, and so does this: only its username and
+/// password are read
+fn git_helper_credential(repo: &str) -> Option<HttpCredential> {
+    let mut command = Command::new("git");
+    // tests never run the user's credential helpers, which may start agents,
+    // prompt or hand a real credential to a test server, only one a test
+    // configures
+    #[cfg(test)]
+    {
+        let config = TEST_GIT_CONFIG.with_borrow(Clone::clone)?;
+        if let Some(dir) = config.parent() {
+            command.current_dir(dir);
+        }
+        command
+            .env("GIT_CONFIG_GLOBAL", config)
+            .env("GIT_CONFIG_NOSYSTEM", "1");
+    }
+    let mut child = command
         .args(["credential", "fill"])
         .env("GIT_TERMINAL_PROMPT", "0")
         .stdin(Stdio::piped())
@@ -398,7 +466,7 @@ fn git_helper_credential(host: &str) -> Option<HttpCredential> {
         use std::io::Write as _;
 
         let mut stdin = child.stdin.take()?;
-        write!(stdin, "protocol=https\nhost={host}\n\n").ok()?;
+        write!(stdin, "url={repo}\n\n").ok()?;
     }
     let output = child.wait_with_output().ok()?;
     if !output.status.success() {
@@ -433,7 +501,11 @@ pub fn drain_fetch_warnings() -> Vec<String> {
     let mut guard = fetch_warnings()
         .lock()
         .unwrap_or_else(PoisonError::into_inner);
-    mem::take(&mut *guard).into_iter().collect()
+    // a warning may carry nix's or a remote's text, and a url's password
+    mem::take(&mut *guard)
+        .into_iter()
+        .map(|warning| printable(&one_line(&warning)))
+        .collect()
 }
 
 pub(super) fn record_token_hint(host: &str) {

@@ -101,7 +101,7 @@ pub fn run() -> ExitCode {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
             if expected(&err) {
-                eprintln!("tack: {err:#}");
+                eprintln!("tack: {}", fetch::report_line(&err));
             } else {
                 print_report(&err);
             }

@@ -25,11 +25,13 @@ use crate::{
 
 const MAX_SOURCES: usize = 5;
 
-pub fn short(rev: &str) -> String {
+pub fn short(full: &str) -> String {
     fn trim(seg: &str) -> &str {
         let str = seg.split('?').next().unwrap_or(seg);
         str.split('#').next().unwrap_or(str)
     }
+    let shown = without_userinfo(full);
+    let rev = shown.as_str();
     if rev.contains("://") {
         let segs = rev
             .split_once("://")
@@ -74,11 +76,37 @@ pub fn date(epoch: u64) -> String {
         .unwrap_or_default()
 }
 
+/// `text` with the userinfo of every url in it taken out, so a password or a
+/// token written into a url never reaches the terminal: `https://me:pw@host`
+/// shows as `https://host`
+pub fn without_userinfo(text: &str) -> String {
+    let mut shown = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find("://") {
+        let (before, after) = rest.split_at(at + 3);
+        shown.push_str(before);
+        let end = after
+            .find(|ch: char| {
+                matches!(ch, '/' | '?' | '#' | '\'' | '"' | '`' | '>') || ch.is_whitespace()
+            })
+            .unwrap_or(after.len());
+        let (authority, tail) = after.split_at(end);
+        shown.push_str(
+            authority
+                .rsplit_once('@')
+                .map_or(authority, |(_, host)| host),
+        );
+        rest = tail;
+    }
+    shown.push_str(rest);
+    shown
+}
+
 /// strips control, bidi and invisible format characters, so text an upstream
 /// controls cannot carry escapes a terminal would act on or reorder what
-/// follows it
+/// follows it, and any url's userinfo ([`without_userinfo`])
 pub fn printable(text: &str) -> String {
-    text.replace(
+    without_userinfo(text).replace(
         |ch: char| {
             ch.is_control()
                 || matches!(
@@ -161,12 +189,12 @@ pub fn print_report(report: &DedupReport) {
     let style = Style::stdout();
 
     for group in &report.groups {
-        println!("\n{}  x{}", group.id, group.count);
+        println!("\n{}  x{}", printable(&group.id), group.count);
 
         let rw = group
             .revs
             .iter()
-            .map(|rev| short(&rev.rev).len())
+            .map(|rev| printable(&short(&rev.rev)).len())
             .max()
             .unwrap_or(0);
         let nw = group
@@ -183,7 +211,7 @@ pub fn print_report(report: &DedupReport) {
         let mw = marks.iter().map(|mark| mark.width).max().unwrap_or(1);
 
         for (rev, mark) in group.revs.iter().zip(marks) {
-            let rendered_rev = short(&rev.rev);
+            let rendered_rev = printable(&short(&rev.rev));
             let mark_on = format!("{mark}{}", " ".repeat(mw - mark.width));
             let blank = " ".repeat(mw);
             for name in &rev.names {

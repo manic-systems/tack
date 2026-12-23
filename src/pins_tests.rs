@@ -102,3 +102,22 @@ patches = ["patches/own.patch"]
     assert!(!doc.remove_patch("pin", "patches/group.patch").unwrap());
     assert!(doc.remove_patch("pin", "patches/own.patch").unwrap());
 }
+
+/// a `dir` that is absolute or climbs out with `..` is refused, as it would
+/// read files outside the source
+#[test]
+fn a_dir_must_stay_inside_its_source() {
+    for bad in ["../other", "sub/../../x", "/etc"] {
+        let err = doc(&format!(
+            "[inputs.p]\nurl = \"git+https://h.example/r\"\ndir = \"{bad}\"\n"
+        ))
+        .inputs()
+        .unwrap_err();
+        assert!(
+            err.to_string().contains("must stay inside the source"),
+            "{err}"
+        );
+    }
+    let fine = doc("[inputs.p]\nurl = \"github:o/r\"\ndir = \"sub/flake\"\n");
+    assert_eq!(fine.inputs().unwrap()[0].dir.as_deref(), Some("sub/flake"));
+}

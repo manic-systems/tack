@@ -67,6 +67,7 @@ use super::{
     CompareStatus,
     FetchResult,
     RemoteTag,
+    extra_header::rewritten,
     git_http,
 };
 use crate::nar;
@@ -294,19 +295,21 @@ fn fetch_refspecs_into(
     refspecs: &[String],
     shallow: bool,
 ) -> Result<()> {
-    if let Some(source) = local_file_repo(url)? {
+    // fetched from where git's url.<base>.insteadOf sends it
+    let fetched = rewritten(url);
+    if let Some(source) = local_file_repo(&fetched)? {
         return fetch_local_refspecs_into(repo, &source, refspecs, shallow);
     }
 
     let mut remote = repo
-        .remote_at(url)
+        .remote_at(fetched.as_str())
         .with_context(|| format!("prepare remote {url}"))?;
     remote.replace_refspecs(
         refspecs.iter().map(|refspec| BStr::new(refspec.as_str())),
         Direction::Fetch,
     )?;
     remote = remote.with_fetch_tags(Tags::None);
-    fetch_into_repo(&remote, url, shallow).with_context(|| format!("fetch {url}"))
+    fetch_into_repo(&remote, &fetched, shallow).with_context(|| format!("fetch {url}"))
 }
 
 fn local_file_repo(url: &str) -> Result<Option<gix::Repository>> {

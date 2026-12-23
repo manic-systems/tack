@@ -7,6 +7,7 @@ use crate::source::Source;
 mod archive;
 mod auth;
 pub mod compare_planner;
+#[cfg(test)] mod credential_tests;
 mod error;
 mod extra_header;
 pub mod forge;
@@ -18,6 +19,7 @@ pub mod gitlab;
 mod http;
 mod nix;
 mod resolve;
+#[cfg(test)] mod test_server;
 mod time;
 mod topology;
 
@@ -26,6 +28,8 @@ pub use auth::drain_fetch_warnings;
 pub use error::{
     FetchError,
     FetchResult,
+    one_line,
+    report_line,
 };
 pub use extra_header::read_git_config_of;
 pub use resolve::{

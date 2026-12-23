@@ -6,6 +6,8 @@ use gix::config::File;
 
 use super::{
     Reach,
+    rewrite,
+    rewrites_of,
     rules_of,
     select,
 };
@@ -48,5 +50,35 @@ fn matches_git_ranking_of_scoped_and_bare_sections() {
     assert_eq!(
         headers(config, "https://other.org/o/r", Reach::Scoped),
         NONE
+    );
+}
+
+/// a url is fetched where git's `url.<base>.insteadOf` sends it, by the
+/// longest prefix it starts with
+#[test]
+fn a_url_is_fetched_where_insteadof_sends_it() {
+    let config = File::from_str(
+        r#"
+[url "https://oauth2:TOKEN@gitlab.com/"]
+    insteadOf = https://gitlab.com/
+[url "https://mirror.example/"]
+    insteadOf = https://gitlab.com/big/
+    insteadOf = gl:
+"#,
+    )
+    .unwrap();
+    let rows = rewrites_of(&config, true);
+    assert_eq!(
+        rewrite(&rows, "https://gitlab.com/o/r"),
+        "https://oauth2:TOKEN@gitlab.com/o/r"
+    );
+    assert_eq!(
+        rewrite(&rows, "https://gitlab.com/big/r"),
+        "https://mirror.example/r"
+    );
+    assert_eq!(rewrite(&rows, "gl:o/r"), "https://mirror.example/o/r");
+    assert_eq!(
+        rewrite(&rows, "https://github.com/o/r"),
+        "https://github.com/o/r"
     );
 }
