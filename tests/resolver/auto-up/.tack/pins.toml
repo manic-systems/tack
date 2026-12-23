@@ -1,0 +1,5 @@
+# SPDX-License-Identifier: EUPL-1.2
+
+# auto is only locked, as tack update does for an all_follow target
+[all_follow]
+auto = [ "other" ]

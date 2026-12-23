@@ -1,0 +1,10 @@
+{
+  "modules": {
+    "type": "path",
+    "path": "../../endless-a"
+  },
+  "x": {
+    "type": "path",
+    "path": "../../replacement"
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "lockflow": {
+    "type": "path",
+    "path": "../lock-follows"
+  }
+}

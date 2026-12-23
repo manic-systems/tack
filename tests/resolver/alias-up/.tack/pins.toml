@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: EUPL-1.2
+
+[tack]
+recomposable = true
+
+[inputs.real]
+type = "fetch"
+url  = "path:../../withdep"
+
+# the path runs through this, to real
+[inputs.alias]
+follows = "real"

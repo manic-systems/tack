@@ -1,0 +1,10 @@
+{
+  "hosts": {
+    "type": "path",
+    "path": "../../endless-b"
+  },
+  "x": {
+    "type": "path",
+    "path": "../../original"
+  }
+}
