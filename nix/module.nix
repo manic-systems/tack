@@ -1,8 +1,9 @@
 # SPDX-License-Identifier: EUPL-1.2
 
-# nixosModules.default, partially applied with the flake's `self` so the package
-# default can point at the flake's own build
-self:
+# nixosModules.default and darwinModules.default, partially applied with the
+# flake's `self` so the package default can point at the flake's own build, and
+# the module class, since nixos and nix-darwin name the env var option differently
+{ self, class }:
 {
   config,
   lib,
@@ -11,8 +12,17 @@ self:
 }:
 let
   cfg = config.programs.tack;
+
+  envVars =
+    {
+      nixos = "sessionVariables";
+      darwin = "variables";
+    }
+    .${class};
 in
 {
+  _class = class;
+
   options.programs.tack = {
     enable = lib.mkEnableOption "tack, flake-like toml nix pins";
 
@@ -35,7 +45,7 @@ in
     environment.systemPackages = [ cfg.package ];
 
     # the rust side gates the scrape on this var; the option just sets it
-    environment.sessionVariables = lib.mkIf cfg.nixConfTokens {
+    environment.${envVars} = lib.mkIf cfg.nixConfTokens {
       TACK_NIX_CONF_TOKENS = "1";
     };
   };
