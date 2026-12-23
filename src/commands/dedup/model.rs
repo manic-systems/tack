@@ -44,4 +44,7 @@ pub(super) struct Entry {
     pub side:     Side,
     pub identity: Option<Identity>,
     pub lm:       Option<u64>,
+    /// the flake inside the source it reads, which only a follow onto the
+    /// same directory can share
+    pub dir:      Option<String>,
 }

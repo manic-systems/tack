@@ -37,7 +37,6 @@ use crate::{
             CompareSession,
         },
     },
-    history::HistoryStore,
     lock::{
         LockFile,
         LockIdentity,
@@ -1040,10 +1039,7 @@ pub(super) fn update(
 
     // runs even if no pin moved, so new `[all_follow]` targets still get locked
     let auto_dedup = if drift == 0 {
-        let seed_memo = HistoryStore::for_project(project)
-            .state_dir()
-            .join("unseeded-follows.json");
-        dedup::auto_dedup_scoped(&all, &all_follow, &mut lock, &changed_names, &seed_memo)
+        dedup::auto_dedup_scoped(&all, &all_follow, &mut lock, &changed_names, project)
     } else {
         dedup::AutoDedupReport::default()
     };
