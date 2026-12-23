@@ -26,10 +26,12 @@ use super::{
         with_credential_fallback,
     },
     error::FetchError,
+    git,
     http::HttpClient,
     percent_encode,
     time::epoch_from_iso,
 };
+use crate::source::clone_url;
 
 #[derive(Clone, Copy)]
 struct GitlabClient {
@@ -41,6 +43,23 @@ impl GitlabClient {
         Self {
             http: HttpClient::global(),
         }
+    }
+
+    fn resolve_ref(self, host: &str, owner: &str, repo: &str, reff: &str) -> FetchResult<String> {
+        let project = encoded_project(owner, repo);
+        let ref_name = percent_encode(reff);
+        let url = format!(
+            "https://{host}/api/v4/projects/{project}/repository/commits?ref_name={ref_name}&per_page=1"
+        );
+        let commits: Vec<GitlabCommit> =
+            self.http
+                .gitlab_json(&url, host, Some(Duration::from_secs(5)))?;
+        commits
+            .into_iter()
+            .next()
+            .and_then(|commit| commit.id)
+            .filter(|id| id.len() == 40 && id.bytes().all(|byte| byte.is_ascii_hexdigit()))
+            .ok_or_else(|| FetchError::Gitlab(format!("{url}: no valid commit id for {reff}")))
     }
 
     fn merge_base(
@@ -112,6 +131,24 @@ pub(super) fn download_archive(
 
 pub(super) fn commit_last_modified(host: &str, owner: &str, repo: &str, rev: &str) -> Option<i64> {
     GitlabClient::global().commit_last_modified(host, owner, repo, rev)
+}
+
+pub(super) fn current_rev(
+    host: &str,
+    owner: &str,
+    repo: &str,
+    reff: Option<&str>,
+    pinned: Option<&str>,
+) -> Result<String> {
+    if let Some(rev) = pinned {
+        return Ok(rev.to_owned());
+    }
+    GitlabClient::global()
+        .resolve_ref(host, owner, repo, reff.unwrap_or("HEAD"))
+        .or_else(|api_error| {
+            git::current_rev(&clone_url(host, owner, repo), reff, None)
+                .with_context(|| format!("GitLab API ref lookup failed: {api_error}"))
+        })
 }
 
 fn encoded_project(owner: &str, repo: &str) -> String {
