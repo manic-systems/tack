@@ -4,7 +4,10 @@ use std::collections::{
 };
 
 use super::*;
-use crate::pins::PinType;
+use crate::{
+    pins::PinType,
+    project::Project,
+};
 
 fn inputs(names: &[&str]) -> Vec<pins::Input> {
     names
@@ -51,6 +54,28 @@ fn exclude_drops_pins_from_an_unnamed_update() {
     assert_eq!(selected(&all, &[], &["home-manager"]), [
         "nixpkgs", "nixvim"
     ]);
+}
+
+#[test]
+fn stale_resolver_tracks_the_written_version() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = Project::at(dir.path().to_path_buf());
+    let path = project.resolver_path();
+
+    fs::write(&path, format!("{MARKER}\n# tack-version: 1.9.0\n")).unwrap();
+    assert!(stale_resolver(&project));
+
+    fs::write(&path, format!("{MARKER}\n# tack-version: 99.0.0\n")).unwrap();
+    assert!(stale_resolver(&project));
+
+    fs::write(&path, current_resolver()).unwrap();
+    assert!(!stale_resolver(&project));
+
+    fs::write(&path, "let x = 1;\n").unwrap();
+    assert!(!stale_resolver(&project));
+
+    fs::write(&path, RESOLVER_NIX).unwrap();
+    assert!(!stale_resolver(&project));
 }
 
 #[test]
