@@ -370,6 +370,14 @@ pub struct LockedSource {
 
 impl From<&LockedNode> for LockedSource {
     fn from(node: &LockedNode) -> Self {
+        Self::in_dir(node, node.dir())
+    }
+}
+
+impl LockedSource {
+    /// `node`'s source, with the `dir` its flake is in: a flake.lock node's
+    /// own, or a pin's, which pins.toml keeps beside its lock entry
+    pub fn in_dir(node: &LockedNode, dir: Option<&str>) -> Self {
         let source = match *node {
             LockedNode::Github {
                 ref owner,
@@ -389,10 +397,10 @@ impl From<&LockedNode> for LockedSource {
             LockedNode::Fixed { ref url, .. } => url.clone().unwrap_or_else(|| "fixed".to_owned()),
         };
         // a flake in a directory of a source is another flake than its top
-        let url = match node.dir() {
-            Some(dir) => {
+        let url = match dir {
+            Some(subdir) => {
                 let join = if source.contains('?') { '&' } else { '?' };
-                format!("{source}{join}dir={dir}")
+                format!("{source}{join}dir={subdir}")
             },
             None => source,
         };

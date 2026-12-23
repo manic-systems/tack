@@ -55,6 +55,7 @@ pub use resolve::{
     locked_scan_file,
     private_repo_hint,
     raw,
+    read_in_tree,
     serves,
 };
 pub use topology::{

@@ -151,3 +151,18 @@ fn a_file_input_is_imported_as_one_file() {
     assert_eq!(pins[0].url, "file:///dev/null");
     assert_eq!(pins[0].pin_type, PinType::Fetch);
 }
+
+/// an input whose `dir` leaves its source, which pins.toml refuses, is
+/// skipped, so convert writes no pins.toml tack can't load, and the other
+/// inputs stay
+#[test]
+fn an_input_pins_toml_refuses_is_skipped() {
+    let pins = converted(&json!({
+        "out": { "url": "github:o/r?dir=../other" },
+        "abs": { "url": "github:o/r", "dir": "/etc" },
+        "fine": { "url": "github:o/r?dir=sub" },
+    }))
+    .unwrap();
+    let names = pins.iter().map(|pin| pin.name.as_str()).collect::<Vec<_>>();
+    assert_eq!(names, ["fine"]);
+}

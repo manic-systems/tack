@@ -660,7 +660,7 @@ impl ScanDocuments {
     /// the files of the flake in `dir` of the tree at `root`, none from
     /// outside the tree
     fn from_tree(root: &Path, dir: Option<&str>) -> Self {
-        let read = |file| local::read_in_tree(root, &in_dir(dir, file)).ok().flatten();
+        let read = |file| fetch::read_in_tree(root, &in_dir(dir, file)).ok().flatten();
         Self {
             flake_lock: read(ScanFile::FlakeLock),
             tack_pins:  read(ScanFile::TackPins),
@@ -796,6 +796,11 @@ impl ScanDocuments {
         locked: &LockedNode,
         findings: &mut Vec<Finding>,
     ) {
+        // a relative path is a directory of this flake, though another's
+        // reads the same
+        if locked.is_relative_path() {
+            return;
+        }
         if let Some(identity) = SourceId::from_locked(locked) {
             findings.push(Finding {
                 identity,
@@ -1038,6 +1043,14 @@ impl ScanDocuments {
         lock: &lock::LockFile,
         findings: &mut Vec<Finding>,
     ) {
+        // a relative path is a directory of this project, though another's
+        // reads the same
+        let relative = expanded
+            .strip_prefix("path:")
+            .is_some_and(|written| !written.starts_with('/'));
+        if relative {
+            return;
+        }
         if let Some(id) = SourceId::from_url(expanded) {
             let node = lock.get(&input.name);
             findings.push(Finding {

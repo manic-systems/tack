@@ -184,8 +184,22 @@ impl Project {
         Ok(lock)
     }
 
+    /// saves the lock, once the resolver is known to read it with pins.toml
+    /// as it is on disk
     pub fn save_lock(&self, lk: &lock::LockFile) -> MisstepResult<()> {
-        resolver::ensure_lock(self, lk)?;
+        resolver::ensure_lock(self, &self.load_pins()?, lk)?;
+        lk.save(&self.lock_path())
+    }
+
+    /// saves pins.toml and the lock together, once the resolver is known to
+    /// read both, so a resolver that can't leaves neither written
+    pub fn save_pins_and_lock(
+        &self,
+        doc: &pins::PinsDoc,
+        lk: &lock::LockFile,
+    ) -> MisstepResult<()> {
+        resolver::ensure_lock(self, doc, lk)?;
+        self.save_pins(doc)?;
         lk.save(&self.lock_path())
     }
 }

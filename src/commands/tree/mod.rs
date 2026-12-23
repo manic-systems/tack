@@ -31,6 +31,8 @@ use crate::{
         FlakeInputRef,
         FlakeLock,
         LockFile,
+        LockedNode,
+        PlaceBase,
     },
     pins::{
         self,
@@ -101,7 +103,10 @@ fn pin_tree(
         name:   input.name.clone(),
         group:  input.group.clone(),
         lock:   match (locked, lock.unknown_type(&input.name)) {
-            (Some(found), _) => PinLock::Locked(LockedSource::from(found)),
+            (Some(found), _) => {
+                let dir = found.dir().or(input.dir.as_deref());
+                PinLock::Locked(LockedSource::in_dir(found, dir))
+            },
             (None, Some(kind)) => PinLock::Unknown(kind.to_owned()),
             (None, None) => PinLock::Missing,
         },
@@ -127,7 +132,7 @@ fn pin_tree(
     }
     let parsed = match located.source {
         PinSource::Local(root) => {
-            local::read_in_tree(&root, &path)
+            fetch::read_in_tree(&root, &path)
                 .with_context(|| format!("read {path} in {}", root.display()))
                 .erase()
         },
@@ -156,7 +161,13 @@ fn pin_tree(
 
     let wiring = Wiring::for_pin(input, all_follow, omit_inputs);
     let mut walk = Walk::new(&flake_lock, wiring);
+    walk.owner_dir = input.dir.as_deref().unwrap_or_default();
     tree.inputs = walk.inputs(flake_lock.root(), 0);
+    warnings.extend(
+        walk.escapes
+            .iter()
+            .map(|escape| format!("{}: {escape}", input.name)),
+    );
     if walk.truncated {
         warnings.push(format!(
             "{}: flake.lock nests inputs deeper than {MAX_DEPTH} levels, deeper ones are not shown",
@@ -251,6 +262,11 @@ struct Walk<'a> {
     /// parents stays linear instead of exponential
     expanded:   HashSet<&'a str>,
     truncated:  bool,
+    /// the dir of the flake owning the lock, in its source
+    owner_dir:  &'a str,
+    /// relative `path` nodes that leave their flake's source, which the
+    /// resolver refuses
+    escapes:    Vec<String>,
 }
 
 impl<'a> Walk<'a> {
@@ -260,6 +276,41 @@ impl<'a> Walk<'a> {
             wiring,
             expanded: HashSet::from([flake_lock.root()]),
             truncated: false,
+            owner_dir: "",
+            escapes: Vec::new(),
+        }
+    }
+
+    /// a node's source, a relative `path` one where the resolver finds it:
+    /// in the flake owning the lock, as a path from that flake's dir, or in
+    /// the source of the node it is a path in
+    fn source(&mut self, node: &str, locked: &LockedNode) -> LockedSource {
+        let Some(place) = self.flake_lock.relative_place(node, self.owner_dir) else {
+            return LockedSource::from(locked);
+        };
+        let Some(parts) = place.parts else {
+            let shown = LockedSource::from(locked);
+            self.escapes.push(format!(
+                "flake.lock node '{node}' is {}, which leaves the source of the flake holding it, \
+                 so the resolver refuses it",
+                shown.url
+            ));
+            return shown;
+        };
+        match place.base {
+            PlaceBase::Owner => {
+                LockedSource {
+                    url: format!("path:{}", relative_path(self.owner_dir, &parts)),
+                    ..LockedSource::from(locked)
+                }
+            },
+            PlaceBase::Node(parent) => {
+                let Some(in_source) = self.flake_lock.locked(parent) else {
+                    return LockedSource::from(locked);
+                };
+                let dir = parts.join("/");
+                LockedSource::in_dir(in_source, (!dir.is_empty()).then_some(dir.as_str()))
+            },
         }
     }
 
@@ -339,7 +390,7 @@ impl<'a> Walk<'a> {
             let kind = self.flake_lock.unknown_type(node)?;
             return Some(TreeTarget::Unknown(kind.to_owned()));
         };
-        let source = LockedSource::from(locked);
+        let source = self.source(node, locked);
         if !self.expanded.insert(node) {
             return Some(TreeTarget::Repeated(source));
         }
@@ -350,6 +401,26 @@ impl<'a> Walk<'a> {
             Vec::new()
         };
         Some(TreeTarget::Locked { source, inputs })
+    }
+}
+
+/// `to`, parts from a source's top, as a path from `from`, a dir in it
+fn relative_path(from_dir: &str, to: &[String]) -> String {
+    let from = from_dir
+        .split('/')
+        .filter(|part| !part.is_empty() && *part != ".")
+        .collect::<Vec<_>>();
+    let shared = from
+        .iter()
+        .zip(to)
+        .take_while(|&(here, there)| *here == there.as_str())
+        .count();
+    let mut steps = vec![".."; from.len() - shared];
+    steps.extend(to[shared..].iter().map(String::as_str));
+    match steps.first() {
+        None => ".".to_owned(),
+        Some(&"..") => steps.join("/"),
+        Some(_) => format!("./{}", steps.join("/")),
     }
 }
 

@@ -176,3 +176,27 @@ fn restrict_to_seed_identity_keeps_the_seeds_directory() {
     restrict_to_seed_identity(&mut locked_in_dir);
     assert_eq!(locked_in_dir.len(), 1);
 }
+
+/// a relative `path` in a pin's flake.lock is a directory of that flake: an
+/// auto pin seeded with it would read the path from the project's `.tack`,
+/// another directory, so it seeds nothing
+#[test]
+fn a_relative_path_seeds_no_auto_pin() {
+    let tmp = tempfile::tempdir().unwrap();
+    let tack_dir = tmp.path().join(".tack");
+    fs::create_dir_all(&tack_dir).unwrap();
+    let relative = flake_lock_at("x").replace(
+        r#"{"type":"github","owner":"o","repo":"u","rev":"x"}"#,
+        r#"{"type":"path","path":"./u"}"#,
+    );
+    write(tmp.path(), "c/flake.lock", &relative);
+    let input = pin("[inputs.c]\nurl = \"path:./c\"\n");
+    let lock = LockFile::parse(r#"{"c": {"type": "path", "path": "../c"}}"#).unwrap();
+    let all_follow = BTreeMap::from([("u".to_owned(), "utils".to_owned())]);
+    let aliases = AutoFollowAliases::from_inputs(slice::from_ref(&input), &all_follow);
+
+    let batch = scan_input(&input, &aliases, &lock, &tack_dir).unwrap();
+
+    assert!(batch.diagnostics.is_empty());
+    assert!(batch.observations.is_empty());
+}

@@ -292,4 +292,5 @@ fn pick<'a>(
     Ok(out)
 }
 
+#[cfg(test)] mod cross_tests;
 #[cfg(test)] mod tests;
