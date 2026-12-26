@@ -102,7 +102,13 @@ pub fn run(cmd: Command) -> misstep::Result<()> {
         Command::Signer(action) => {
             recorded(&project, &label, || commands::signer(&project, &action))
         },
-        Command::Patch(action) => recorded(&project, &label, || commands::patch(&project, &action)),
+        Command::Patch(action) => {
+            let result = recorded(&project, &label, || commands::patch(&project, &action));
+            for warning in fetch::drain_fetch_warnings() {
+                eprintln!("tack: {warning}");
+            }
+            result
+        },
         Command::Materialize { names } => {
             recorded(&project, &label, || commands::materialize(&project, &names))
         },
