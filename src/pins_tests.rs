@@ -102,3 +102,29 @@ patches = ["patches/own.patch"]
     assert!(!doc.remove_patch("pin", "patches/group.patch").unwrap());
     assert!(doc.remove_patch("pin", "patches/own.patch").unwrap());
 }
+
+#[test]
+fn shorturls_read_a_trailing_branch_from_remote_git_urls_but_not_local_paths() {
+    let doc = doc(r#"
+[shorturls]
+forge = "git+https://git.example.com/{path}"
+local = "git+file:///srv/dev/{path}"
+"#);
+    let shorturls = doc.shorturls();
+
+    for (url, expanded) in [
+        ("forge:owner/repo", "git+https://git.example.com/owner/repo"),
+        (
+            "forge:owner/repo/branch",
+            "git+https://git.example.com/owner/repo?ref=branch",
+        ),
+        ("local:repo", "git+file:///srv/dev/repo"),
+        ("local:others/repo", "git+file:///srv/dev/others/repo"),
+        (
+            "local:others/repo?ref=branch",
+            "git+file:///srv/dev/others/repo?ref=branch",
+        ),
+    ] {
+        assert_eq!(shorturls.expand(url).expect("expand"), expanded, "{url}");
+    }
+}
