@@ -6,6 +6,7 @@ use std::{
         HashMap,
     },
     env,
+    ffi::OsStr,
     fmt,
     fs,
     mem,
@@ -77,14 +78,23 @@ struct NixConf {
 fn nix_conf() -> &'static NixConf {
     static CONF: OnceLock<NixConf> = OnceLock::new();
     CONF.get_or_init(|| {
-        let mut conf = NixConf::default();
         if nix_conf_scrape_enabled() {
-            for file in nix_conf_files() {
-                scrape_nix_conf(&file, &mut conf, 0);
-            }
+            load_nix_conf()
+        } else {
+            NixConf::default()
         }
-        conf
     })
+}
+
+fn load_nix_conf() -> NixConf {
+    let mut conf = NixConf::default();
+    for file in nix_conf_files() {
+        scrape_nix_conf(&file, &mut conf, 0);
+    }
+    if let Ok(config) = env::var("NIX_CONFIG") {
+        parse_nix_conf(&config, None, &mut conf, 0);
+    }
+    conf
 }
 
 fn nix_conf_scrape_enabled() -> bool {
@@ -99,12 +109,33 @@ pub(super) fn env_flag_enabled(value: Option<&str>) -> bool {
 }
 
 fn nix_conf_files() -> Vec<PathBuf> {
-    let mut files = vec![PathBuf::from("/etc/nix/nix.conf")];
-    if let Ok(strategy) = etcetera::choose_base_strategy() {
-        files.push(strategy.config_dir().join("nix/nix.conf"));
-    }
-    if let Some(list) = env::var_os("NIX_USER_CONF_FILES") {
-        files.extend(env::split_paths(&list));
+    let xdg = etcetera::choose_base_strategy()
+        .ok()
+        .map(|strategy| strategy.config_dir());
+    nix_conf_files_from(
+        env::var_os("NIX_CONF_DIR").as_deref(),
+        env::var_os("NIX_USER_CONF_FILES").as_deref(),
+        xdg.as_deref(),
+    )
+}
+
+fn nix_conf_files_from(
+    conf_dir: Option<&OsStr>,
+    user_conf_files: Option<&OsStr>,
+    xdg_config_dir: Option<&Path>,
+) -> Vec<PathBuf> {
+    let system = conf_dir
+        .filter(|dir| !dir.is_empty())
+        .map_or_else(|| PathBuf::from("/etc/nix"), PathBuf::from);
+    let mut files = vec![system.join("nix.conf")];
+    if let Some(list) = user_conf_files {
+        let mut user = env::split_paths(list)
+            .filter(|path| !path.as_os_str().is_empty())
+            .collect::<Vec<_>>();
+        user.reverse();
+        files.extend(user);
+    } else if let Some(config_dir) = xdg_config_dir {
+        files.push(config_dir.join("nix/nix.conf"));
     }
     files
 }
@@ -118,19 +149,26 @@ fn scrape_nix_conf(path: &Path, conf: &mut NixConf, depth: u8) {
     let Ok(contents) = fs::read_to_string(path) else {
         return;
     };
+    parse_nix_conf(&contents, path.parent(), conf, depth);
+}
+
+fn parse_nix_conf(contents: &str, base: Option<&Path>, conf: &mut NixConf, depth: u8) {
     for raw_line in contents.lines() {
-        let line = raw_line.trim();
-        if line.is_empty() || line.starts_with('#') {
+        let line = raw_line
+            .split_once('#')
+            .map_or(raw_line, |(line, _)| line)
+            .trim();
+        if line.is_empty() {
             continue;
         }
-        if let Some(rest) = line.strip_prefix("!include") {
-            let target = rest.trim_start_matches('?').trim();
-            if !target.is_empty() {
-                let included = path
-                    .parent()
-                    .filter(|_| !Path::new(target).is_absolute())
-                    .map_or_else(|| PathBuf::from(target), |base| base.join(target));
-                scrape_nix_conf(&included, conf, depth + 1);
+        if let Some((directive, rest)) = line.split_once(char::is_whitespace)
+            && matches!(directive, "include" | "!include")
+        {
+            let target = Path::new(rest.trim());
+            if target.is_absolute() {
+                scrape_nix_conf(target, conf, depth + 1);
+            } else if let Some(dir) = base {
+                scrape_nix_conf(&dir.join(target), conf, depth + 1);
             }
             continue;
         }
@@ -143,6 +181,9 @@ fn scrape_nix_conf(path: &Path, conf: &mut NixConf, depth: u8) {
             conf.netrc_file = (!target.is_empty()).then(|| PathBuf::from(target));
         }
         if matches!(setting, "access-tokens" | "extra-access-tokens") {
+            if setting == "access-tokens" {
+                conf.tokens.clear();
+            }
             for pair in value.split_whitespace() {
                 // nix types gitlab tokens as `PAT:`/`OAuth2:`, bearer takes
                 // both bare
@@ -154,7 +195,9 @@ fn scrape_nix_conf(path: &Path, conf: &mut NixConf, depth: u8) {
                     && !host.is_empty()
                     && !token.is_empty()
                 {
-                    conf.tokens.insert(host.to_owned(), token.to_owned());
+                    conf.tokens
+                        .entry(host.to_owned())
+                        .or_insert_with(|| token.to_owned());
                 }
             }
         }
@@ -290,11 +333,8 @@ fn nix_netrc_skipped() -> bool {
     if nix_conf_scrape_enabled() {
         return false;
     }
-    let mut conf = NixConf::default();
-    for file in nix_conf_files() {
-        scrape_nix_conf(&file, &mut conf, 0);
-    }
-    conf.netrc_file
+    load_nix_conf()
+        .netrc_file
         .unwrap_or_else(|| PathBuf::from("/etc/nix/netrc"))
         .exists()
 }
