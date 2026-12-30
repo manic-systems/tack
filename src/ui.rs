@@ -209,9 +209,17 @@ impl Display {
             // replace live spinner rows line by line, since tmux's
             // scroll-on-clear pushes the screen into scrollback
             // when `\x1b[J` runs from the top-left
-            let list = String::from_utf8_lossy(&rendered).replace('\n', "\n\x1b[2K");
+            let (terminal_width, _) = FrameRenderer::terminal_dimensions();
+            let text = String::from_utf8_lossy(&rendered);
+            let mut list = String::with_capacity(text.len());
+            for segment in text.lines() {
+                FrameRenderer::write_cleared_line(&mut list, segment, terminal_width);
+            }
             let drawn = self.drawn.load(Ordering::Relaxed);
-            let _ = write!(out, "\x1b[{drawn}A\x1b[2K{list}\x1b[J");
+            if drawn > 0 {
+                let _ = write!(out, "\x1b[{drawn}A");
+            }
+            let _ = write!(out, "{list}\x1b[J");
         } else {
             for (index, (row, status)) in self.rows.iter().zip(states.iter()).enumerate() {
                 if let Some(ref header) = row.header {
@@ -372,13 +380,12 @@ impl<'a> FrameRenderer<'a> {
             let height = Self::visual_rows(segment, terminal_width);
             if rows + height > budget {
                 let hidden = segments[index..].iter().filter(|&&(_, pin)| pin).count();
-                out.push_str("\x1b[2K");
-                let _ = writeln!(out, "… {hidden} more");
-                rows += 1;
+                let notice = format!("… {hidden} more");
+                Self::write_cleared_line(&mut out, &notice, terminal_width);
+                rows += Self::visual_rows(&notice, terminal_width);
                 break;
             }
-            out.push_str("\x1b[2K");
-            let _ = writeln!(out, "{segment}");
+            Self::write_cleared_line(&mut out, segment, terminal_width);
             rows += height;
         }
 
@@ -386,6 +393,18 @@ impl<'a> FrameRenderer<'a> {
         let _ = stdout.write_all(out.as_bytes());
         let _ = stdout.flush();
         rows
+    }
+
+    fn write_cleared_line(out: &mut String, segment: &str, terminal_width: usize) {
+        let width = Self::visible_width(segment);
+        out.push_str("\x1b[2K");
+        out.push_str(segment);
+        // continuation rows of a wrapped line are outside the leading
+        // `\x1b[2K`, except when the line ends flush on the right edge
+        if width > terminal_width && width % terminal_width != 0 {
+            out.push_str("\x1b[K");
+        }
+        out.push('\n');
     }
 
     fn terminal_dimensions() -> (usize, usize) {

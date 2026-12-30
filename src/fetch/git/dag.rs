@@ -62,6 +62,7 @@ use crate::fetch::{
     RemoteTag,
     auth::record_fetch_warning,
     git_http,
+    git_ssh,
 };
 
 const PACK_BYTE_LIMIT: u64 = 64 * 1024 * 1024;
@@ -833,12 +834,8 @@ fn configured_credentials(
 fn low_level_transport(parsed_url: gix::Url, url: &str) -> FetchResult<Box<dyn Transport + Send>> {
     match parsed_url.scheme {
         Scheme::Http | Scheme::Https => Ok(git_http::boxed(parsed_url)),
-        Scheme::File
-        | Scheme::Git
-        | Scheme::Ssh
-        | Scheme::Ext
-        | Scheme::Helper(_)
-        | Scheme::HelperUrl(_) => {
+        Scheme::Ssh => Ok(git_ssh::boxed(parsed_url)),
+        Scheme::File | Scheme::Git | Scheme::Ext | Scheme::Helper(_) | Scheme::HelperUrl(_) => {
             connect::connect(url, connect::Options {
                 version: gix_transport::Protocol::V2,
                 ..Default::default()

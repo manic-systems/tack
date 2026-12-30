@@ -68,6 +68,7 @@ use super::{
     FetchResult,
     RemoteTag,
     git_http,
+    git_ssh,
 };
 use crate::nar;
 
@@ -486,12 +487,10 @@ fn fetch_into_repo(remote: &gix::Remote<'_>, url: &str, shallow: bool) -> Result
         Scheme::Http | Scheme::Https => {
             remote.to_connection_with_transport(git_http::boxed(parsed_url))
         },
-        Scheme::File
-        | Scheme::Git
-        | Scheme::Ssh
-        | Scheme::Ext
-        | Scheme::Helper(_)
-        | Scheme::HelperUrl(_) => remote.connect(Direction::Fetch)?,
+        Scheme::Ssh => remote.to_connection_with_transport(git_ssh::boxed(parsed_url)),
+        Scheme::File | Scheme::Git | Scheme::Ext | Scheme::Helper(_) | Scheme::HelperUrl(_) => {
+            remote.connect(Direction::Fetch)?
+        },
     };
     let interrupt = AtomicBool::new(false);
     let mut prepare = connection.prepare_fetch(Discard, RefMapOptions::default())?;
