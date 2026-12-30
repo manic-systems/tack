@@ -12,6 +12,7 @@ mod extra_header;
 pub mod forge;
 mod git;
 mod git_http;
+mod git_ssh;
 pub mod github;
 mod github_commits;
 pub mod gitlab;
