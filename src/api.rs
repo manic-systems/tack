@@ -143,6 +143,7 @@ impl<'a> Tack<'a> {
                 exclude,
                 names,
                 verbose,
+                ..
             } => {
                 let selection = commands::Selection::new(&names, &exclude);
                 let report = commands::look(self.project, selection, verbose)?;

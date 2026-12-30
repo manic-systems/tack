@@ -5,6 +5,7 @@ use std::sync::OnceLock;
 use misstep::Result;
 
 mod core;
+mod json;
 
 pub use core::fetch_input;
 
@@ -228,7 +229,16 @@ pub fn look(project: &Project, selection: Selection<'_>, verbose: bool) -> Resul
     core::look(project, selection, verbose, &core::NoProgress)
 }
 
-pub fn look_cli(project: &Project, selection: Selection<'_>, verbose: bool) -> Result<()> {
+pub fn look_cli(
+    project: &Project,
+    selection: Selection<'_>,
+    verbose: bool,
+    json: bool,
+) -> Result<()> {
+    if json {
+        let report = core::look(project, selection, verbose, &core::NoProgress)?;
+        return json::print(&report);
+    }
     let spinner = Spinner::new();
     let report = core::look(project, selection, verbose, &SpinnerProgress {
         spinner: &spinner,

@@ -50,6 +50,7 @@ pub enum Command {
         exclude: Vec<String>,
         names:   Vec<String>,
         verbose: bool,
+        json:    bool,
     },
     Tree {
         exclude: Vec<String>,
@@ -160,6 +161,9 @@ enum Cli {
         /// list the freshest commits for each changed pin
         #[pound(short, long)]
         verbose: bool,
+        /// print results as json
+        #[pound(long)]
+        json:    bool,
         /// pins or groups to leave alone (repeatable, or comma-separated)
         #[pound(long, complete = pin_names)]
         exclude: Vec<String>,
@@ -508,6 +512,7 @@ impl From<Cli> for Command {
             },
             Cli::Look {
                 verbose,
+                json,
                 exclude,
                 names,
             } => {
@@ -515,6 +520,7 @@ impl From<Cli> for Command {
                     names,
                     exclude: split_list(&exclude),
                     verbose,
+                    json,
                 }
             },
             Cli::Tree { exclude, names } => {
