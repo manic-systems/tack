@@ -48,6 +48,7 @@ pub fn run(cmd: Command) -> misstep::Result<()> {
             exclude,
             names,
             verbose,
+            json,
         } => {
             commands::look_cli(
                 &project,
@@ -56,6 +57,7 @@ pub fn run(cmd: Command) -> misstep::Result<()> {
                     exclude: &exclude,
                 },
                 verbose,
+                json,
             )
         },
         Command::Tree { exclude, names } => {

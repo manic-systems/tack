@@ -137,8 +137,13 @@ pub fn update_cli(
     update::update_cli(project, selection, accept, refresh_patches)
 }
 
-pub fn look_cli(project: &Project, selection: Selection<'_>, verbose: bool) -> Result<()> {
-    update::look_cli(project, selection, verbose)
+pub fn look_cli(
+    project: &Project,
+    selection: Selection<'_>,
+    verbose: bool,
+    json: bool,
+) -> Result<()> {
+    update::look_cli(project, selection, verbose, json)
 }
 
 pub fn tree(project: &Project, selection: Selection<'_>) -> Result<TreeReport> {
