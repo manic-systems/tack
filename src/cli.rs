@@ -21,6 +21,7 @@ use pound::{
 use crate::{
     fetch::github::GithubUser,
     pins::{
+        self,
         Input,
         PinType,
         PinsDoc,
@@ -346,6 +347,7 @@ fn pin_names(_partial: &Partial<'_, '_>, _typed: &str) -> Vec<Candidate> {
     let groups = inputs
         .iter()
         .filter_map(|input| input.group.as_deref())
+        .flat_map(pins::group_ancestors)
         .collect::<BTreeSet<_>>();
     groups
         .into_iter()

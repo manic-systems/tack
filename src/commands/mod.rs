@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: EUPL-1.2
 
 use std::{
-    collections::BTreeSet,
+    collections::{
+        BTreeSet,
+        HashMap,
+    },
     fs,
     result::Result as StdResult,
 };
@@ -212,32 +215,40 @@ impl<'a> Selection<'a> {
     }
 }
 
-/// clusters pins by `group` in first-seen order, ungrouped pins last, so each
-/// group header in `look` and `update` prints once
+/// clusters pins by `group` in first-seen order, each subgroup kept with the
+/// groups it nests in and ungrouped pins last, so each group header in `look`
+/// and `update` prints once
 fn select<'a>(
     doc: &pins::PinsDoc,
     inputs: &'a [pins::Input],
     selection: Selection<'_>,
 ) -> Result<Vec<&'a pins::Input>> {
     let mut out = pick(doc, inputs, selection)?;
-    let mut groups = Vec::new();
-    for group in out.iter().filter_map(|input| input.group.as_deref()) {
-        if !groups.contains(&group) {
-            groups.push(group);
-        }
+    let mut ranks = HashMap::new();
+    for group in out
+        .iter()
+        .filter_map(|input| input.group.as_deref())
+        .flat_map(pins::group_ancestors)
+    {
+        let next = ranks.len();
+        ranks.entry(group).or_insert(next);
     }
-    out.sort_by_key(|input| {
-        input
-            .group
-            .as_deref()
-            .and_then(|group| groups.iter().position(|seen| *seen == group))
-            .unwrap_or(groups.len())
+    out.sort_by_cached_key(|input| {
+        input.group.as_deref().map_or_else(
+            || vec![ranks.len()],
+            |group| {
+                pins::group_ancestors(group)
+                    .map(|outer| ranks[outer])
+                    .collect::<Vec<_>>()
+            },
+        )
     });
     Ok(out)
 }
 
-/// a name selects the input it names or every member of the group it names,
-/// which [`PinsDoc::inputs`](crate::PinsDoc::inputs) keeps from overlapping
+/// a name selects the input it names or every member of the group it names
+/// and its subgroups, which [`PinsDoc::inputs`](crate::PinsDoc::inputs) keeps
+/// from overlapping
 fn pick<'a>(
     doc: &pins::PinsDoc,
     inputs: &'a [pins::Input],
@@ -247,7 +258,13 @@ fn pick<'a>(
     let members = |name: &str| {
         inputs
             .iter()
-            .filter(|input| input.name == name || input.group.as_deref() == Some(name))
+            .filter(|input| {
+                input.name == name
+                    || input
+                        .group
+                        .as_deref()
+                        .is_some_and(|group| pins::in_group(group, name))
+            })
             .collect::<Vec<_>>()
     };
 
@@ -276,8 +293,16 @@ fn pick<'a>(
                 user_bail!("'{name}' follows '{target}', so name '{pin}' instead");
             }
             user_bail!("no input or group '{name}'");
-        } else if excluded.contains(name.as_str()) {
-            eprintln!("tack: input '{name}' is both named and excluded, leaving it alone");
+        } else if matched
+            .iter()
+            .all(|input| excluded.contains(input.name.as_str()))
+        {
+            let kind = if matched.iter().any(|input| input.name == *name) {
+                "input"
+            } else {
+                "group"
+            };
+            eprintln!("tack: {kind} '{name}' is both named and excluded, leaving it alone");
         } else {
             for input in matched {
                 if !excluded.contains(input.name.as_str())

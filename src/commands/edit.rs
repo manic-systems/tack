@@ -140,10 +140,13 @@ fn check_free(doc: &pins::PinsDoc, name: &str) -> Result<()> {
     if doc.has_input(name) {
         user_bail!("input '{name}' already exists");
     }
+    let inputs = doc.inputs()?;
     if doc
-        .inputs()?
-        .iter()
-        .any(|input| input.group.as_deref() == Some(name))
+        .groups()?
+        .keys()
+        .map(String::as_str)
+        .chain(inputs.iter().filter_map(|input| input.group.as_deref()))
+        .any(|group| pins::in_group(group, name))
     {
         user_bail!("'{name}' is already a group name");
     }

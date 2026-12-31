@@ -87,6 +87,40 @@ pub fn check_name(name: &str) -> Result<()> {
     Ok(())
 }
 
+/// each segment of a `/`-separated group path must be a plain, unreserved
+/// name, and subgroups can't take the name of an input key
+pub fn check_group(path: &str) -> Result<()> {
+    for (depth, segment) in path.split('/').enumerate() {
+        if segment.is_empty() {
+            user_bail!("group '{path}' has an empty segment, join names with a single '/'");
+        }
+        if is_reserved(segment) {
+            user_bail!("group '{path}': '{segment}' is reserved by tack");
+        }
+        if !is_plain_name(segment) {
+            user_bail!("group '{path}': '{segment}' has to be a plain file name");
+        }
+        if depth > 0 && Input::KEYS.contains(&segment) {
+            user_bail!("group '{path}': a subgroup can't be named '{segment}', a key groups set");
+        }
+    }
+    Ok(())
+}
+
+/// `a`, `a/b`, `a/b/c` for the group `a/b/c`
+pub fn group_ancestors(path: &str) -> impl Iterator<Item = &str> {
+    path.match_indices('/')
+        .filter_map(|(end, _)| path.get(..end))
+        .chain([path])
+}
+
+/// whether `group` is `name` or one of its subgroups
+pub fn in_group(group: &str, name: &str) -> bool {
+    group
+        .strip_prefix(name)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum PinType {
     Flake,
@@ -232,7 +266,7 @@ impl Input {
     fn from_item(
         name: &str,
         input_item: &Item,
-        defaults: Option<&dyn TableLike>,
+        defaults: &[&dyn TableLike],
         shorturls: &ShortUrls<'_>,
         global_build: bool,
         default_type: PinType,
@@ -242,7 +276,11 @@ impl Input {
         let entry = input_item
             .as_table_like()
             .with_context(|| format!("input '{name}' is not a table"))?;
-        let get = |key: &str| entry.get(key).or_else(|| defaults?.get(key));
+        let get = |key: &str| {
+            entry
+                .get(key)
+                .or_else(|| defaults.iter().rev().find_map(|group| group.get(key)))
+        };
         let context = format!("input '{name}'");
         let url = entry
             .get("url")
@@ -515,15 +553,17 @@ fn signer_values(item: &Item) -> Option<Vec<&str>> {
         .collect()
 }
 
-enum Slot {
-    Top,
-    Nested(String),
+fn has_url(table: &dyn TableLike) -> bool {
+    table.get("url").is_some_and(|item| !item.is_table_like())
 }
 
 fn is_pin_group(table: &dyn TableLike) -> bool {
-    !table.contains_key("url")
+    !has_url(table)
         && table.iter().all(|(_, item)| item.is_table_like())
-        && table.iter().any(|(_, item)| item.get("url").is_some())
+        && table.iter().any(|(_, item)| {
+            item.as_table_like()
+                .is_some_and(|child| has_url(child) || is_pin_group(child))
+        })
 }
 
 #[derive(Debug)]
@@ -617,21 +657,22 @@ impl PinsDoc {
                 &Input::KEYS[..],
             ))
         }));
-        if let Some(table) = self.doc.get("groups").and_then(Item::as_table_like) {
-            tables.extend(table.iter().filter_map(|(name, item)| {
-                Some((
-                    format!("group '{name}'"),
-                    item.as_table_like()?,
-                    &Input::KEYS[..],
-                ))
-            }));
+        if let Ok(groups) = self.groups() {
+            tables.extend(
+                groups
+                    .into_iter()
+                    .map(|(name, table)| (format!("group '{name}'"), table, &Input::KEYS[..])),
+            );
         }
         tables
             .into_iter()
             .flat_map(|(context, table, known)| {
+                let is_group = context.starts_with("group ");
                 table
                     .iter()
-                    .filter(move |&(key, _)| !known.contains(&key))
+                    .filter(move |&(key, item)| {
+                        !(known.contains(&key) || (is_group && item.is_table_like()))
+                    })
                     .map(move |(key, _)| format!("{context}: unknown key '{key}'"))
             })
             .collect()
@@ -644,28 +685,42 @@ impl PinsDoc {
         let shorturls = self.shorturls();
         let global_build = self.global_build_fetch()?;
         let default_type = self.default_type()?;
-        for (nest, name, item) in self.input_entries() {
+        for (keys, name, item) in self.input_entries() {
             if !names.insert(name) {
                 user_bail!("input '{name}' is defined twice");
             }
             if top_follow_target(item).is_some() {
                 continue;
             }
-            let defaults = nest
-                .or_else(|| item.get("group").and_then(Item::as_str))
-                .and_then(|group| groups.get(group).copied());
-            let parsed =
-                Input::from_item(name, item, defaults, &shorturls, global_build, default_type);
+            let nest = (!keys.is_empty()).then(|| keys.join("/"));
+            let in_group = nest
+                .as_deref()
+                .or_else(|| item.get("group").and_then(Item::as_str));
+            if let Some(path) = in_group {
+                check_group(path).with_context(|| format!("input '{name}'"))?;
+            }
+            let defaults = in_group
+                .into_iter()
+                .flat_map(group_ancestors)
+                .filter_map(|path| groups.get(path).copied())
+                .collect::<Vec<_>>();
+            let parsed = Input::from_item(
+                name,
+                item,
+                &defaults,
+                &shorturls,
+                global_build,
+                default_type,
+            );
             let input = match nest {
                 Some(outer) => {
                     let mut input = parsed.with_context(|| format!("group '{outer}'"))?;
                     if input.group.is_some() {
                         user_bail!(
-                            "input '{name}' sits under [inputs.{outer}], so it can't also set \
-                             group"
+                            "input '{name}' sits in group '{outer}', so it can't also set group"
                         );
                     }
-                    input.group = Some(outer.to_owned());
+                    input.group = Some(outer);
                     input
                 },
                 None => parsed?,
@@ -673,7 +728,11 @@ impl PinsDoc {
             out.push(input);
         }
 
-        if let Some(group) = groups.keys().find(|&&group| names.contains(group)) {
+        if let Some(group) = groups
+            .keys()
+            .flat_map(|group| group_ancestors(group))
+            .find(|&group| names.contains(group))
+        {
             user_bail!("group '{group}' is also an input name");
         }
 
@@ -688,10 +747,10 @@ impl PinsDoc {
             }
 
             if let Some(ref group) = input.group
-                && names.contains(group.as_str())
+                && let Some(taken) = group_ancestors(group).find(|&outer| names.contains(outer))
             {
                 user_bail!(
-                    "input '{}' is in group '{group}', which is also an input name",
+                    "input '{}' is in group '{group}', but '{taken}' is also an input name",
                     input.name
                 );
             }
@@ -741,10 +800,9 @@ impl PinsDoc {
                 pins.insert(name);
                 continue;
             };
-            if let Some(outer) = nest {
-                user_bail!(
-                    "input '{name}' follows '{target}', so it can't sit under [inputs.{outer}]"
-                );
+            if !nest.is_empty() {
+                let outer = nest.join("/");
+                user_bail!("input '{name}' follows '{target}', so it can't sit in group '{outer}'");
             }
             if let Some(key) = item.as_table_like().and_then(|entry| {
                 entry
@@ -800,22 +858,28 @@ impl PinsDoc {
             .collect()
     }
 
-    fn input_entries(&self) -> impl Iterator<Item = (Option<&str>, &str, &Item)> + '_ {
-        self.doc
-            .get("inputs")
-            .and_then(Item::as_table_like)
-            .into_iter()
-            .flat_map(TableLike::iter)
-            .flat_map(|(name, item)| {
-                let nest = item.as_table_like().filter(|&nested| is_pin_group(nested));
-                nest.into_iter()
-                    .flat_map(move |nested| {
-                        nested
-                            .iter()
-                            .map(move |(pin, pin_item)| (Some(name), pin, pin_item))
-                    })
-                    .chain(nest.is_none().then_some((None, name, item)))
-            })
+    fn input_entries(&self) -> impl Iterator<Item = (Vec<&str>, &str, &Item)> + '_ {
+        fn collect<'doc>(
+            table: &'doc dyn TableLike,
+            path: &mut Vec<&'doc str>,
+            out: &mut Vec<(Vec<&'doc str>, &'doc str, &'doc Item)>,
+        ) {
+            for (key, item) in table.iter() {
+                match item.as_table_like().filter(|&nested| is_pin_group(nested)) {
+                    Some(nested) => {
+                        path.push(key);
+                        collect(nested, path, out);
+                        path.pop();
+                    },
+                    None => out.push((path.clone(), key, item)),
+                }
+            }
+        }
+        let mut out = Vec::new();
+        if let Some(inputs) = self.doc.get("inputs").and_then(Item::as_table_like) {
+            collect(inputs, &mut Vec::new(), &mut out);
+        }
+        out.into_iter()
     }
 
     /// the patches `name` lists itself, leaving out those its group gives it
@@ -831,32 +895,47 @@ impl PinsDoc {
 
     pub fn nested_pin(&self) -> Option<&str> {
         self.input_entries()
-            .find(|&(nest, ..)| nest.is_some())
+            .find(|&(ref nest, ..)| !nest.is_empty())
             .map(|(_, pin, _)| pin)
     }
 
-    /// each `[groups.<name>]` table by name, rejecting keys a group can't set
-    pub fn groups(&self) -> Result<BTreeMap<&str, &dyn TableLike>> {
-        let Some(table) = self.doc.get("groups").and_then(Item::as_table_like) else {
-            return Ok(BTreeMap::new());
-        };
-
-        table
-            .iter()
-            .map(|(group, item)| {
-                let settings = item
-                    .as_table_like()
-                    .with_context(|| format!("group '{group}' is not a table"))?;
-
-                if let Some(key) = ["url", "group", "frozen"]
-                    .into_iter()
-                    .find(|&key| settings.contains_key(key))
-                {
-                    user_bail!("group '{group}': {key} can only be set on an input");
-                }
-                Ok((group, settings))
-            })
-            .collect()
+    /// each `[groups.<path>]` table by its full path, subgroups nested as
+    /// `[groups.a.b]` or written `[groups."a/b"]`, rejecting keys a group
+    /// can't set
+    pub fn groups(&self) -> Result<BTreeMap<String, &dyn TableLike>> {
+        fn collect<'doc>(
+            path: &str,
+            item: &'doc Item,
+            out: &mut BTreeMap<String, &'doc dyn TableLike>,
+        ) -> Result<()> {
+            let settings = item
+                .as_table_like()
+                .with_context(|| format!("group '{path}' is not a table"))?;
+            check_group(path)?;
+            if let Some(key) = ["url", "group", "frozen"]
+                .into_iter()
+                .find(|&key| settings.contains_key(key))
+            {
+                user_bail!("group '{path}': {key} can only be set on an input");
+            }
+            for (key, child) in settings
+                .iter()
+                .filter(|&(key, child)| !Input::KEYS.contains(&key) && child.is_table_like())
+            {
+                collect(&format!("{path}/{key}"), child, out)?;
+            }
+            if out.insert(path.to_owned(), settings).is_some() {
+                user_bail!("group '{path}' is declared twice, once nested and once with '/'");
+            }
+            Ok(())
+        }
+        let mut out = BTreeMap::new();
+        if let Some(table) = self.doc.get("groups").and_then(Item::as_table_like) {
+            for (group, item) in table.iter() {
+                collect(group, item, &mut out)?;
+            }
+        }
+        Ok(out)
     }
 
     /// the keys of every signer that one of `inputs` lists
@@ -961,22 +1040,28 @@ impl PinsDoc {
     }
 
     fn take_input(&mut self, name: &str) -> Option<Item> {
+        /// removes `name` at `keys` and prunes any group tables left empty
+        fn take(table: &mut dyn TableLike, keys: &[String], name: &str) -> Option<Item> {
+            let Some((outer, rest)) = keys.split_first() else {
+                return table.remove(name);
+            };
+            let group = table.get_mut(outer)?.as_table_like_mut()?;
+            let removed = take(group, rest, name);
+            if group.is_empty() {
+                table.remove(outer);
+            }
+            removed
+        }
+
         let slot = self.input_slot(name)?;
         let inputs = self.doc_mut().get_mut("inputs")?.as_table_like_mut()?;
-        let Slot::Nested(outer) = slot else {
-            return inputs.remove(name);
-        };
-        let group = inputs.get_mut(&outer)?.as_table_like_mut()?;
-        let removed = group.remove(name);
-        if group.is_empty() {
-            inputs.remove(&outer);
-        }
-        removed
+        take(inputs, &slot, name)
     }
 
-    fn input_slot(&self, name: &str) -> Option<Slot> {
+    /// the keys of the groups `name` nests in under `[inputs]`
+    fn input_slot(&self, name: &str) -> Option<Vec<String>> {
         let (nest, ..) = self.input_entries().find(|&(_, pin, _)| pin == name)?;
-        Some(nest.map_or(Slot::Top, |outer| Slot::Nested(outer.to_owned())))
+        Some(nest.into_iter().map(str::to_owned).collect())
     }
 
     /// # Panics
@@ -1081,7 +1166,7 @@ impl PinsDoc {
             .get_mut("inputs")
             .and_then(Item::as_table_like_mut)
             .with_context(|| format!("no input '{name}'"))?;
-        if let Slot::Nested(outer) = slot {
+        for outer in slot {
             parent = parent
                 .get_mut(&outer)
                 .and_then(Item::as_table_like_mut)

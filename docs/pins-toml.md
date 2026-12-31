@@ -67,7 +67,8 @@ pin names, group names and signer names all have rules.
 
 - a **pin name** has to be a plain file name. no `/`, and not `.` or `..`.
 - pin names are **unique** across the whole file, including pins nested inside groups.
-- a **group name** and pin name can't collide.
+- a **group name** is one or more plain names joined by `/`. subgroup names can't reuse input keys like `follows`.
+- a **group name** (including any parent group) and a pin name can't collide.
 - a **signer name** may only use letters, digits, `-`, `_` and `.`.
 - `_meta`, `_patched`, `_nested` and `$declared` are **reserved names** for internal tack usage.
 
@@ -405,7 +406,7 @@ once a pull request patch lands upstream, `tack update` removes it from the pin'
 
 ### group
 
-the [group](#groups) this pin belongs to. a pin nested inside a group can't set it.
+the [group](#groups) this pin belongs to, `/` separating a [subgroup](#subgroups) from its parent. a pin nested inside a group can't set it.
 
 ### frozen
 
@@ -437,7 +438,7 @@ url = "gh:niri-wm/niri"
 url = "gh:hyprwm/hyprlock"
 ````
 
-a table which holds no url and holds tables which have their own `url`s is considered a group.
+a table which holds no url and holds only tables, at least one of them with its own `url` or a group itself, is considered a group.
 
 ### [groups.\<name>]
 
@@ -453,6 +454,14 @@ signers        = ["alice"]
 it takes any input key except `url`, `group` and `frozen`.
 
 patches set at group level aren't removed when they land upstream. `tack update` warns instead, and you remove them by hand.
+
+### subgroups
+
+groups nest to any depth with `/` joining each level, either via `group = "desktop/wm"` or `[inputs.desktop.music.mpd]`.
+
+naming a group includes its subgroups (`tack update desktop` hits `desktop/music` and `desktop/wm`, and `--exclude desktop/music` leaves out only the subgroup).
+
+subgroup defaults go in `[groups.desktop.music]` or `[groups."desktop/music"]` (not both). defaults apply outermost first, then each subgroup, then the pin, each replacing whole keys. any subtable in a group that isn't an input key is a subgroup.
 
 ## [all_follow]
 
