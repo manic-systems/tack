@@ -16,7 +16,11 @@ let
   options =
     (lib.evalModules {
       modules = [
-        (lib.modules.importApply ./module.nix self)
+        # both classes declare the same options; nixos just picks one
+        (lib.modules.importApply ./module.nix {
+          inherit self;
+          class = "nixos";
+        })
         {
           options._module.args = lib.mkOption { internal = true; };
           config._module = {

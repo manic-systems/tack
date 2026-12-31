@@ -22,16 +22,38 @@ nix.settings = {
 };
 ````
 
-> [!NOTE]
-> this repo's nixos module conflicts with upstream, as they both provide `programs.tack`.
+## modules
 
-if you wish to use the repo module, you should have
+the repo provides a module for both nixos and nix-darwin, each with the same `programs.tack` options.
+
+on nixos:
+
+````nix
+{
+  imports = [ tack.nixosModules.default ];
+  programs.tack.enable = true;
+}
+````
+
+on macos, with nix-darwin:
+
+````nix
+{
+  imports = [ tack.darwinModules.default ];
+  programs.tack.enable = true;
+}
+````
+
+> [!NOTE]
+> on nixos, this repo's module conflicts with upstream, as they both provide `programs.tack`.
+
+if you wish to use the repo module on nixos, you should have
 
 ````nix
 disabledModules = [ "programs/tack.nix" ];
 ````
 
-in your nix config.
+in your nix config. nix-darwin has no upstream tack module, so this isn't needed there.
 
 ## non-nix
 
