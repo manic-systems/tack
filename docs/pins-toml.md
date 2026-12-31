@@ -140,7 +140,7 @@ manic = "gh:manic-systems/{path}"
 
 as demonstrated above, shorturls can contain one another, and will resolve recursively until they form a full path.
 
-additionally, when a shorturl expands to a `git+..` url with no query param, its final path segment is used as a ref, i.e. `git+https://host/owner/repo/branch` becomes `git+https://host/owner/repo?ref=branch`. a repo nested deeper than `owner/repo` (like a gitlab subgroup) will have its name read as a branch - you can work around this with an explicit `?ref=`.
+additionally, when a shorturl expands to a `git+..` url with no query param, its final path segment is used as a ref, i.e. `git+https://host/owner/repo/branch` becomes `git+https://host/owner/repo?ref=branch`. a repo nested deeper than `owner/repo` (like a gitlab subgroup) will have its name read as a branch - you can work around this with an explicit `?ref=`. `git+file://` urls are left as they are, since a local path can be any depth.
 
 shorturls apply to `url`, `tags_from` and `patches`.
 

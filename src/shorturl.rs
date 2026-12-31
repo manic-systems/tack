@@ -55,6 +55,10 @@ impl<'doc> ShortUrls<'doc> {
         if !url.starts_with("git+") || url.contains('?') {
             return url.to_owned();
         }
+        // a local path has no owner/repo depth to tell a branch from
+        if url.starts_with("git+file://") {
+            return url.to_owned();
+        }
         let Some((scheme, rest)) = url.split_once("://") else {
             return url.to_owned();
         };
