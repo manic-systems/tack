@@ -1,0 +1,17 @@
+# SPDX-License-Identifier: EUPL-1.2
+
+# each target runs through an input the other rule rewires
+[all_follow]
+dep = "dep"
+mid = "other/mid"
+
+[inputs.top]
+type = "fetch"
+url  = "path:../level1"
+
+[inputs.other]
+type = "fetch"
+url  = "path:../level1"
+
+[inputs.dep]
+follows = "top/mid/dep"

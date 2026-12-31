@@ -41,9 +41,10 @@ pub const NESTED_GROUPS: &str = "nestedGroups";
 pub const TOP_FOLLOWS: &str = "topFollows";
 pub const PUBLIC: &str = "public";
 pub const FLAKE_INPUTS: &str = "flakeInputs";
+pub const TACK_FOLLOWS: &str = "tackFollows";
 
 /// lock features an older resolver can safely ignore
-const OPTIONAL: [&str; 3] = [PATCHED_DIFF, ARCHIVE, PUBLIC];
+const OPTIONAL: [&str; 4] = [PATCHED_DIFF, ARCHIVE, PUBLIC, TACK_FOLLOWS];
 
 fn declared(resolver: &str) -> Vec<&str> {
     resolver
@@ -53,11 +54,47 @@ fn declared(resolver: &str) -> Vec<&str> {
         .collect()
 }
 
+/// any follows path may walk into an upstream's tack pins, so this names the
+/// one that most surely does: a `tack:` segment, then any scoped one, which
+/// older resolvers can't read, then a bare path
+fn walking_follow<'a>(
+    follows: impl IntoIterator<Item = (&'a String, &'a String)>,
+) -> Option<&'a str> {
+    let surety = |target: &str| {
+        let scoped = |side: &str| target.split('/').skip(1).any(|seg| seg.starts_with(side));
+        if scoped("tack:") {
+            0_u8
+        } else if scoped("flake:") {
+            1
+        } else {
+            2
+        }
+    };
+    follows
+        .into_iter()
+        .filter(|&(_, target)| target.contains('/'))
+        .min_by_key(|&(_, target)| surety(target))
+        .map(|(name, _)| name.as_str())
+}
+
 pub fn ensure_lock(project: &Project, lock: &LockFile) -> Result<()> {
     let pins = project.load_pins()?;
     let groups = pins.groups()?;
     let inputs = pins.inputs()?;
     let top_follows = pins.top_follows()?;
+    let all_follows = pins.all_follows()?;
+    let walks = walking_follow(
+        top_follows
+            .iter()
+            .chain(inputs.iter().flat_map(|input| {
+                input
+                    .follows
+                    .values()
+                    .map(move |target| (&input.name, target))
+            }))
+            .chain(&all_follows),
+    )
+    .map(|name| (name, TACK_FOLLOWS));
     let grouped = inputs
         .iter()
         .filter(|input| {
@@ -100,6 +137,7 @@ pub fn ensure_lock(project: &Project, lock: &LockFile) -> Result<()> {
                 .map(|name| (name.as_str(), TOP_FOLLOWS)),
         )
         .chain(flake_wires_inputs(project).then_some(("flake.nix", FLAKE_INPUTS)))
+        .chain(walks)
         .collect::<Vec<_>>();
     ensure(project, &needs)
 }

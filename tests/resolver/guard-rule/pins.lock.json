@@ -1,0 +1,10 @@
+{
+  "top": {
+    "type": "path",
+    "path": "../level1"
+  },
+  "other": {
+    "type": "path",
+    "path": "../withdep"
+  }
+}

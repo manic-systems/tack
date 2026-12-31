@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: EUPL-1.2
+
+[tack]
+recomposable = true
+
+[inputs.modules]
+follows = { shared = "shared" }
+type    = "fetch"
+url     = "path:../../nest-modules"
+
+[inputs.shared]
+type = "fetch"
+url  = "path:../../replacement"

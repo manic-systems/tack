@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: EUPL-1.2
+
+[tack]
+recomposable = true
+
+[inputs.real]
+type = "fetch"
+url  = "path:../../withdep"
+
+# the path runs through m's dep, to real's
+[inputs.m]
+follows = { dep = "real/dep" }
+type    = "fetch"
+url     = "path:../../level2"

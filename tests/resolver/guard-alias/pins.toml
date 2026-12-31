@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: EUPL-1.2
+
+# dep runs through an upstream top-level follow
+[all_follow]
+dep = "dep"
+
+[inputs.up]
+type = "fetch"
+url  = "path:../alias-up"
+
+[inputs.dep]
+follows = "up/alias/dep"

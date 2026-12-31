@@ -28,6 +28,30 @@
     "url": "https://example.invalid/fixed.txt",
     "sha256": "0000000000000000000000000000000000000000000000000000"
   },
+  "legacy": {
+    "type": "path",
+    "path": "../legacy"
+  },
+  "tablewalk": {
+    "type": "path",
+    "path": "../level1"
+  },
+  "lazyflake": {
+    "type": "path",
+    "path": "../lazy-flake"
+  },
+  "throwflake": {
+    "type": "path",
+    "path": "../throw-flake"
+  },
+  "placeholderflake": {
+    "type": "path",
+    "path": "../placeholder-flake"
+  },
+  "autoup": {
+    "type": "path",
+    "path": "../auto-up"
+  },
   "lockflow": {
     "type": "path",
     "path": "../lock-follows"

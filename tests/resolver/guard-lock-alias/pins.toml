@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: EUPL-1.2
+
+# dep runs through a flake.lock follows, b/dep to a/dep, off its path
+[all_follow]
+dep = "dep"
+
+[inputs.al]
+url = "path:../alias-lock"
+
+[inputs.dep]
+follows = "al/b/dep"

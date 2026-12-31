@@ -1,0 +1,17 @@
+# SPDX-License-Identifier: EUPL-1.2
+
+# dep follows a tack pin two levels into a fetch pin, which the rule must not
+# make follow dep again
+[all_follow]
+dep = "dep"
+
+[inputs.top]
+type = "fetch"
+url  = "path:../level1"
+
+[inputs.other]
+type = "fetch"
+url  = "path:../withdep"
+
+[inputs.dep]
+follows = "top/mid/dep"
