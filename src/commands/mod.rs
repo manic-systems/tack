@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: EUPL-1.2
 
 use std::{
+    cmp::Ordering,
     collections::BTreeSet,
     fs,
     result::Result as StdResult,
@@ -29,6 +30,10 @@ use crate::{
     resolver::{
         MARKER,
         RESOLVER_NIX,
+        TACK_VERSION,
+        compare_versions,
+        current_resolver,
+        resolver_version,
     },
 };
 
@@ -36,14 +41,29 @@ const STARTER_TOML: &str = include_str!("../../assets/pins.toml");
 const SCAFFOLD_FLAKE: &str = include_str!("../../templates/default/flake.nix");
 
 pub fn warn_stale_resolver(project: &Project) {
-    if !stale_resolver(project) {
+    let Ok(current) = fs::read_to_string(project.resolver_path()) else {
+        return;
+    };
+    if !stale(&current) {
         return;
     }
     let path = project.resolver_path();
-    eprintln!(
-        "tack: resolver at {} is out of date. run `tack init --resolver` to update",
-        path.display()
-    );
+    match resolver_version(&current).map(|found| compare_versions(found, TACK_VERSION)) {
+        Some(Ordering::Greater) => {
+            eprintln!(
+                "tack: resolver at {} is newer than tack {TACK_VERSION}, written by a newer tack. \
+                 update tack, or run `tack init --resolver` to downgrade",
+                path.display()
+            );
+        },
+        _ => {
+            eprintln!(
+                "tack: resolver at {} is older than tack {TACK_VERSION}. run `tack init \
+                 --resolver` to update",
+                path.display()
+            );
+        },
+    }
 }
 
 pub fn warn_unknown_keys(project: &Project) {
@@ -56,8 +76,11 @@ pub fn warn_unknown_keys(project: &Project) {
 }
 
 pub fn stale_resolver(project: &Project) -> bool {
-    fs::read_to_string(project.resolver_path())
-        .is_ok_and(|current| current.contains(MARKER) && current != RESOLVER_NIX)
+    fs::read_to_string(project.resolver_path()).is_ok_and(|current| stale(&current))
+}
+
+fn stale(current: &str) -> bool {
+    current.contains(MARKER) && current != RESOLVER_NIX && current != current_resolver()
 }
 
 mod convert;

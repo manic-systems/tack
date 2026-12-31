@@ -15,9 +15,9 @@ use misstep::{
 use super::{
     InitRequest,
     MARKER,
-    RESOLVER_NIX,
     SCAFFOLD_FLAKE,
     STARTER_TOML,
+    current_resolver,
 };
 use crate::{
     error::user_bail,
@@ -68,7 +68,7 @@ pub fn init(project: &Project, request: InitRequest) -> Result<()> {
     if !lp.exists() {
         project::write_atomic(&lp, "{}\n")?;
     }
-    project::write_atomic(&rp, RESOLVER_NIX)?;
+    project::write_atomic(&rp, current_resolver())?;
     ignore_out_links(project.dir())?;
 
     println!("initialized tack in {}", project.dir().display());
@@ -99,7 +99,7 @@ fn write_resolver(dir: &Path, path: &Path, force: bool) -> Result<()> {
         },
     };
     if let Some(current) = existing {
-        if current == RESOLVER_NIX {
+        if current == current_resolver() {
             ignore_out_links(dir)?;
             println!("resolver already up to date at {}", path.display());
             return Ok(());
@@ -112,7 +112,7 @@ fn write_resolver(dir: &Path, path: &Path, force: bool) -> Result<()> {
         }
     }
     fs::create_dir_all(dir)?;
-    project::write_atomic(path, RESOLVER_NIX)?;
+    project::write_atomic(path, current_resolver())?;
     ignore_out_links(dir)?;
     println!("updated resolver at {}", path.display());
     Ok(())
