@@ -30,8 +30,8 @@ pub fn parse_flake_url(body: &str) -> Option<FlakeRef> {
     let path_ref = segs.collect::<Vec<_>>().join("/");
     let reff = query_fields
         .reff
-        .map(ToOwned::to_owned)
-        .or_else(|| (!path_ref.is_empty()).then_some(path_ref));
+        .map(decode_path_segment)
+        .or_else(|| (!path_ref.is_empty()).then(|| decode_path_segment(&path_ref)));
     Some(FlakeRef {
         host: query_fields
             .host
