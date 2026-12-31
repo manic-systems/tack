@@ -108,6 +108,9 @@ pub fn run(cmd: Command) -> misstep::Result<()> {
         },
     };
 
+    for warning in fetch::drain_fetch_warnings() {
+        eprintln!("tack: {warning}");
+    }
     if check_resolver && res.is_ok() {
         commands::warn_stale_resolver(&project);
     }
