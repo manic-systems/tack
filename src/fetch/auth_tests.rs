@@ -24,12 +24,13 @@ fn label(credential: Credential) -> &'static str {
 #[test]
 fn credential_ladder_falls_back_only_for_credential_failures() {
     let mut tried = Vec::new();
-    let recovered = run_credentials(Some("t"), "h", true, |credential| {
+    let recovered = run_credentials(Some(("t", "TEST")), "h", true, |credential| {
         tried.push(label(credential));
         match credential {
             Credential::Token(_) => {
                 Err(FetchError::Auth {
-                    what: "rejected".to_owned(),
+                    what:   "rejected".to_owned(),
+                    reason: None,
                 })
             },
             Credential::Anonymous => Ok(1_i32),
@@ -39,7 +40,7 @@ fn credential_ladder_falls_back_only_for_credential_failures() {
     assert_eq!(tried, vec!["token", "anon"]);
 
     let mut count = 0_u8;
-    let fatal: FetchResult<i32> = run_credentials(Some("t"), "h", true, |_| {
+    let fatal: FetchResult<i32> = run_credentials(Some(("t", "TEST")), "h", true, |_| {
         count += 1;
         Err(FetchError::Transport("boom".to_owned()))
     });
@@ -68,13 +69,18 @@ fn nix_conf_scrape_follows_include_and_later_lines_win() {
     scrape_nix_conf(&main, &mut conf, 0);
     let tokens = &conf.tokens;
 
-    assert_eq!(tokens.get("github.com").map(String::as_str), Some("gh"));
     assert_eq!(
-        tokens.get("gitlab.com").map(String::as_str),
+        tokens.get("github.com").map(|token| token.secret.as_str()),
+        Some("gh")
+    );
+    assert_eq!(
+        tokens.get("gitlab.com").map(|token| token.secret.as_str()),
         Some("override")
     );
     assert_eq!(
-        tokens.get("gitlab.example.com").map(String::as_str),
+        tokens
+            .get("gitlab.example.com")
+            .map(|token| token.secret.as_str()),
         Some("inc")
     );
     assert_eq!(

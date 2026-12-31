@@ -381,13 +381,7 @@ where
             .config()
             .timeout_global(Some(timeout))
             .build();
-    let mut resp = http
-        .call(request)
-        .map_err(|err| FetchError::from_ureq(err, url))?;
-    let status = resp.status();
-    if status != 200 {
-        return Err(FetchError::from_status(status.as_u16(), url));
-    }
+    let mut resp = http.call_ok(request, url)?;
     let body = resp
         .body_mut()
         .read_to_string()
