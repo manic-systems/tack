@@ -1,0 +1,5 @@
+# SPDX-License-Identifier: EUPL-1.2
+
+# a flake.lock input that follows [ ], the flake owning the lock
+[inputs.selfref]
+url = "path:../self-follows"

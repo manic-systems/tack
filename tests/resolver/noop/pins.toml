@@ -1,0 +1,24 @@
+# SPDX-License-Identifier: EUPL-1.2
+
+# config that does nothing, which evaluates as before with a warning each
+
+# a scoped key in array form is a target named "flake:x", not a rule
+[all_follow]
+"flake:x" = [ "y" ]
+
+# up's own plain, an input it doesn't have, and a flake input of a fetch pin
+[inputs.up]
+follows = { "flake:dep" = "replacement", "tack:dep" = "replacement", nosuch = "replacement", plain = "up/plain" }
+type    = "fetch"
+url     = "path:../group-up"
+
+[inputs.replacement]
+type = "fetch"
+url  = "path:../replacement"
+
+# a fixed pin has no inputs to follow or omit
+[inputs.fx]
+follows     = { x = "replacement" }
+omit_inputs = [ "x" ]
+type        = "fixed"
+url         = "https://example.invalid/fixed.txt"

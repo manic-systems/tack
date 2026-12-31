@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: EUPL-1.2
+
+# a follows key naming an upstream's top-level follow, which replaces
+# that name alone, with a warning
+[inputs.up]
+follows = { alias = "replacement" }
+type    = "fetch"
+url     = "path:../alias-up"
+
+[inputs.replacement]
+type = "fetch"
+url  = "path:../replacement"

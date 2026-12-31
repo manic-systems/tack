@@ -1,0 +1,10 @@
+{
+  "up": {
+    "type": "path",
+    "path": "../alias-up"
+  },
+  "replacement": {
+    "type": "path",
+    "path": "../replacement"
+  }
+}

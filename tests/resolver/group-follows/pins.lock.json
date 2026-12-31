@@ -1,0 +1,10 @@
+{
+  "up": {
+    "type": "path",
+    "path": "../group-up"
+  },
+  "replacement": {
+    "type": "path",
+    "path": "../replacement"
+  }
+}

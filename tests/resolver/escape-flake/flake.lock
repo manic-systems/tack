@@ -1,0 +1,30 @@
+{
+  "root": "root",
+  "version": 7,
+  "nodes": {
+    "root": {
+      "inputs": {
+        "esc": "esc",
+        "inside": "inside"
+      }
+    },
+    "inside": {
+      "flake": false,
+      "locked": {
+        "type": "path",
+        "path": "/nix/store/z6v6axkyz11f44nm55drjv1sb5jb6744-source",
+        "narHash": "sha256-hJ0uyBf+9eidfg2ZibDdiux/8jcifm3o47YQp9XASm8=",
+        "dir": "child/../child"
+      }
+    },
+    "esc": {
+      "flake": false,
+      "locked": {
+        "type": "path",
+        "path": "/nix/store/z6v6axkyz11f44nm55drjv1sb5jb6744-source",
+        "narHash": "sha256-hJ0uyBf+9eidfg2ZibDdiux/8jcifm3o47YQp9XASm8=",
+        "dir": "../z6v6axkyz11f44nm55drjv1sb5jb6744-source/child"
+      }
+    }
+  }
+}

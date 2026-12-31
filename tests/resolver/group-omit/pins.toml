@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: EUPL-1.2
+
+# a consumer omitting every input of the upstream, and its group by name
+[inputs.up]
+omit_inputs = [ "*" ]
+type        = "fetch"
+url         = "path:../group-up"
+
+[inputs.bygroup]
+omit_inputs = [ "g" ]
+type        = "fetch"
+url         = "path:../group-up"

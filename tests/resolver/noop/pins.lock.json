@@ -1,0 +1,15 @@
+{
+  "up": {
+    "type": "path",
+    "path": "../group-up"
+  },
+  "replacement": {
+    "type": "path",
+    "path": "../replacement"
+  },
+  "fx": {
+    "type": "fixed",
+    "url": "https://example.invalid/fixed.txt",
+    "sha256": "0000000000000000000000000000000000000000000000000000"
+  }
+}

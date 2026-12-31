@@ -1,0 +1,5 @@
+# SPDX-License-Identifier: EUPL-1.2
+
+# a flake whose flake.lock gives an input a dir that climbs out of its source
+[inputs.escape]
+url = "path:../escape-flake"

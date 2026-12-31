@@ -232,7 +232,7 @@ url     = "gh:hyprwm/hypridle"
 follows = { nixpkgs = "nixpkgs", hyprlang = "hyprland/hyprlang" }
 ````
 
-the key is the name of one of this pin's own direct inputs (use [`[all_follow]`](#all_follow) for treewide).
+the key is the name of one of this pin's own direct inputs (use [`[all_follow]`](#all_follow) for treewide). a key naming none of them, or one following the pin's own input of that name (`x = "thispin/x"`, which keeps nothing from an `[all_follow]` rule: use [`exclude_follow`](#exclude_follow)), does nothing, and evaluating the pin warns. so do follows and omits on a fixed pin.
 
 the value is a pin name, optionally followed by `/`-separated inputs to walk into another pin's inputs (similar to flake follows).
 
@@ -246,10 +246,14 @@ follows = { nixpkgs = "hyprland/flake:nixpkgs", hyprlang = "hyprland/tack:hyprla
 
 tack pins are resolved using their own resolver. if it is marked [recomposable](#tack), it will also use your follows and omits. they're forwarded through at most 64 nested projects, so a nesting cycle whose follows never close stops there with an error.
 
+your follows and omits name its pins by their own names, those inside its [groups](#groups) too; a group's name isn't a pin there. a follow onto one of its [top-level follows](#top-level-follows) replaces that name alone, with a warning, and not the pin it follows: follow that pin to rewire both.
+
 > [!NOTE]
 > a resolver of insufficient version will not offer its pins' inputs.
 
 values that go through a [top-level follow](#top-level-follows) are walked through to the real pin.
+
+follows that lead back into themselves through other pins' follows (`a` with `x = "b/y"` and `b` with `y = "a/x"`) never resolve, and evaluating one is an error naming the cycle.
 
 ### top-level follows
 
@@ -398,6 +402,8 @@ determines when a fetch pin is downloaded.
 
 a default `fetch_mode` can be set under `[tack]`. a pin level `fetch_mode` will override it.
 
+one passed to the resolver (`import ./.tack { fetch_mode = "build"; }`) overrides both, and reaches the pins of every [recomposable](#tack) flake or fetch pin below it. such a fetch pin is then its resolver's pins with the pin's `outPath`, rather than the plain path.
+
 ### signers
 
 names from the `[signers]` table whose keys may sign this pin's commits. every name must exist in `[signers]`.
@@ -487,7 +493,7 @@ nixpkgs = ["nixpkgs-stable", "nixpkgs-unstable"]
 
 a string maps the key (an input name) to a target pin.
 
-an array makes the key the target, and maps every member to it.
+an array makes the key the target, and maps every member to it. its key is a pin, so it can't be scoped with `flake:` or `tack:` (scope the aliases instead); evaluating one that is warns.
 
 the target syntax is identical to [`follows`](#follows), including input-type scoping.
 
