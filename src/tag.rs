@@ -452,7 +452,10 @@ pub fn follow<'url>(
         .map_or((expanded, ""), |at| expanded.split_at(at));
     let separator = if base.contains('?') { '&' } else { '?' };
     Ok(Followed {
-        url: Cow::Owned(format!("{base}{separator}ref=refs/tags/{tag}{fragment}")),
+        url: Cow::Owned(format!(
+            "{base}{separator}ref=refs/tags/{}{fragment}",
+            fetch::percent_encode(&tag)
+        )),
         tag: Some(tag),
     })
 }

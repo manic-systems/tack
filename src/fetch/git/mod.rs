@@ -329,7 +329,13 @@ fn local_file_url_path(parsed_url: &gix::Url) -> Option<PathBuf> {
     {
         return None;
     }
-    Some(PathBuf::from(parsed_url.path.to_str_lossy().into_owned()))
+    // gix leaves the path of a file url encoded, and a plain path is literal
+    let path = if parsed_url.serialize_alternative_form {
+        parsed_url.path.to_str_lossy()
+    } else {
+        percent_encoding::percent_decode(&parsed_url.path).decode_utf8_lossy()
+    };
+    Some(PathBuf::from(path.into_owned()))
 }
 
 fn fetch_local_refspecs_into(
