@@ -39,6 +39,7 @@ use super::{
         self,
         TreeAttrs,
     },
+    percent_encode,
     resolve::{
         Download,
         fetch_by_nix,
@@ -68,7 +69,10 @@ impl GithubClient {
     }
 
     fn commit(self, owner: &str, repo: &str, reff: &str) -> FetchResult<(String, i64)> {
-        let url = format!("https://api.github.com/repos/{owner}/{repo}/commits/{reff}");
+        let url = format!(
+            "https://api.github.com/repos/{owner}/{repo}/commits/{}",
+            percent_encode(reff)
+        );
         let parsed = self.http.github_json::<GithubCommitResponse>(&url, None)?;
         parsed.rev_and_epoch(&format!("{owner}/{repo}@{reff}"))
     }

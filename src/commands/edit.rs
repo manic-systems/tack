@@ -61,9 +61,7 @@ pub fn add(project: &Project, args: &AddArgs) -> Result<()> {
     let pin_type = asked_type.map_or_else(|| doc.default_type(), Ok)?;
     check_free(&doc, name)?;
     let expanded = doc.shorturls().expand(url)?;
-    if let Ok(parsed) = Source::parse_unchecked(&expanded) {
-        parsed.full_rev(&expanded)?;
-    }
+    expanded.parse::<Source>()?;
     if pin_type == PinType::Fixed && (template.is_some() || tag::names_asset(&expanded)) {
         if template.is_none() {
             user_bail!("placeholders like {{tag}} in a fixed pin's url need --tag to fill them");

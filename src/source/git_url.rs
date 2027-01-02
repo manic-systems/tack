@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: EUPL-1.2
 
 use super::{
-    decode_path_segment,
     host,
+    percent_decode,
     strip_query_fragment,
 };
 
@@ -53,7 +53,11 @@ fn parse_parts(authority: &str, raw_path: &str, port_policy: HostPortPolicy) -> 
         .next_back()
         .map(|segment| segment.strip_suffix(".git").unwrap_or(segment))
         .filter(|segment| !segment.is_empty())?;
-    let owner = segs.map(decode_path_segment).collect::<Vec<_>>().join("/");
+    let owner = segs
+        .map(percent_decode)
+        .collect::<Result<Vec<_>, _>>()
+        .ok()?
+        .join("/");
     if owner.is_empty() {
         return None;
     }
@@ -61,7 +65,7 @@ fn parse_parts(authority: &str, raw_path: &str, port_policy: HostPortPolicy) -> 
     Some(RepoRef {
         host,
         owner,
-        repo: decode_path_segment(repo),
+        repo: percent_decode(repo).ok()?,
     })
 }
 

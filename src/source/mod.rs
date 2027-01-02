@@ -57,81 +57,6 @@ pub struct GitTarget<'a> {
 }
 
 impl Source {
-    /// nix rejects anything but a full hash, so a short one would only fail
-    /// later at eval
-    pub fn full_rev(&self, expanded: &str) -> Result<()> {
-        if let Self::Github {
-            rev: Some(ref rev), ..
-        }
-        | Self::Gitlab {
-            rev: Some(ref rev), ..
-        }
-        | Self::Git {
-            rev: Some(ref rev), ..
-        } = *self
-            && !(matches!(rev.len(), 40 | 64) && rev.bytes().all(|byte| byte.is_ascii_hexdigit()))
-        {
-            user_bail!("rev '{rev}' must be a full commit hash: {expanded}");
-        }
-        Ok(())
-    }
-
-    pub fn parse_unchecked(expanded: &str) -> Result<Self> {
-        if let Some(body) = expanded.strip_prefix("github:") {
-            let (path, raw_query) = split_query_fragment(body);
-            let fields = parse_query_fields(raw_query);
-            let Some((owner_raw, rest)) = path.split_once('/') else {
-                user_bail!("malformed github url: {expanded}");
-            };
-            let (repo_raw, path_ref) = rest.split_once('/').unwrap_or((rest, ""));
-            if owner_raw.is_empty() || repo_raw.is_empty() {
-                user_bail!("malformed github url: {expanded}");
-            }
-            let reff = fields
-                .reff
-                .map(ToOwned::to_owned)
-                .or_else(|| (!path_ref.is_empty()).then(|| path_ref.to_owned()));
-            return Ok(Self::Github {
-                owner: decode_path_segment(owner_raw),
-                repo: decode_path_segment(repo_raw),
-                reff,
-                rev: fields.rev.map(ToOwned::to_owned),
-            });
-        }
-        if let Some(body) = expanded.strip_prefix("gitlab:") {
-            let Some(parsed) = gitlab::parse_flake_url(body) else {
-                user_bail!("malformed gitlab url: {expanded}");
-            };
-            return Ok(Self::Gitlab {
-                host:  parsed.host,
-                owner: parsed.owner,
-                repo:  parsed.repo,
-                reff:  parsed.reff,
-                rev:   parsed.rev,
-            });
-        }
-        if let Some(rest) = expanded.strip_prefix("git+") {
-            let (url, raw_query) = split_query_fragment(rest);
-            let fields = parse_query_fields(raw_query);
-            return Ok(Self::Git {
-                url:  url.to_owned(),
-                reff: fields.reff.map(ToOwned::to_owned),
-                rev:  fields.rev.map(ToOwned::to_owned),
-            });
-        }
-        if let Some(spec) = expanded.strip_prefix("path:") {
-            return Ok(Self::Path {
-                path: spec.to_owned(),
-            });
-        }
-        if expanded.starts_with("https://") || expanded.starts_with("http://") {
-            return Ok(Self::Tarball {
-                url: expanded.to_owned(),
-            });
-        }
-        user_bail!("unsupported url scheme: {expanded}")
-    }
-
     pub fn git_target(&self) -> Option<GitTarget<'_>> {
         match *self {
             Self::Git {
@@ -167,9 +92,49 @@ impl FromStr for Source {
     type Err = misstep::Report;
 
     fn from_str(expanded: &str) -> Result<Self> {
-        let source = Self::parse_unchecked(expanded)?;
-        source.full_rev(expanded)?;
-        Ok(source)
+        if let Some(body) = expanded.strip_prefix("github:") {
+            let repo = parse_forge_url(expanded, body)?;
+            return Ok(Self::Github {
+                owner: repo.owner,
+                repo:  repo.repo,
+                reff:  repo.reff,
+                rev:   repo.rev,
+            });
+        }
+        if let Some(body) = expanded.strip_prefix("gitlab:") {
+            let repo = parse_forge_url(expanded, body)?;
+            return Ok(Self::Gitlab {
+                host:  repo.host.map_or_else(
+                    || gitlab::DEFAULT_HOST.to_owned(),
+                    |host| host::normalized(&host),
+                ),
+                owner: repo.owner,
+                repo:  repo.repo,
+                reff:  repo.reff,
+                rev:   repo.rev,
+            });
+        }
+        if let Some(rest) = expanded.strip_prefix("git+") {
+            let (url, raw_query) = split_query_fragment(rest);
+            percent_decode(url)?;
+            let fields = parse_query_fields(raw_query)?;
+            return Ok(Self::Git {
+                url:  url.to_owned(),
+                reff: fields.reff,
+                rev:  fields.rev,
+            });
+        }
+        if let Some(spec) = expanded.strip_prefix("path:") {
+            return Ok(Self::Path {
+                path: spec.to_owned(),
+            });
+        }
+        if expanded.starts_with("https://") || expanded.starts_with("http://") {
+            return Ok(Self::Tarball {
+                url: expanded.to_owned(),
+            });
+        }
+        user_bail!("unsupported url scheme: {expanded}")
     }
 }
 
@@ -282,16 +247,43 @@ fn strip_fragment(value: &str) -> &str {
 }
 
 #[derive(Default)]
-struct QueryFields<'a> {
-    pub host: Option<&'a str>,
-    pub reff: Option<&'a str>,
-    pub rev:  Option<&'a str>,
+struct QueryFields {
+    host: Option<String>,
+    reff: Option<String>,
+    rev:  Option<String>,
 }
 
-fn parse_query_fields(query: Option<&str>) -> QueryFields<'_> {
+struct ForgeUrl {
+    host:  Option<String>,
+    owner: String,
+    repo:  String,
+    reff:  Option<String>,
+    rev:   Option<String>,
+}
+
+/// `owner/repo[/ref][?query]`, the body nix's github and gitlab urls share
+fn parse_forge_url(expanded: &str, body: &str) -> Result<ForgeUrl> {
+    let (path, query) = split_query_fragment(body);
+    let (owner, rest) = path.split_once('/').unwrap_or((path, ""));
+    let (repo, path_ref) = rest.split_once('/').unwrap_or((rest, ""));
+    if owner.is_empty() || repo.is_empty() {
+        user_bail!("malformed url: {expanded}");
+    }
+    let fields = parse_query_fields(query)?;
+    let path_reff = Some(percent_decode(path_ref)?).filter(|reff| !reff.is_empty());
+    Ok(ForgeUrl {
+        host:  fields.host,
+        owner: percent_decode(owner)?,
+        repo:  percent_decode(repo)?,
+        reff:  fields.reff.or(path_reff),
+        rev:   fields.rev,
+    })
+}
+
+fn parse_query_fields(query: Option<&str>) -> Result<QueryFields> {
     let mut fields = QueryFields::default();
     let Some(raw_query) = query else {
-        return fields;
+        return Ok(fields);
     };
     for kv in raw_query.split('&') {
         let Some((key, value)) = kv.split_once('=') else {
@@ -300,14 +292,24 @@ fn parse_query_fields(query: Option<&str>) -> QueryFields<'_> {
         if value.is_empty() {
             continue;
         }
+        let decoded = percent_decode(value)?;
         match key {
-            "host" => fields.host = Some(value),
-            "ref" => fields.reff = Some(value),
-            "rev" => fields.rev = Some(value),
+            "host" => fields.host = Some(decoded),
+            "ref" => fields.reff = Some(decoded),
+            "rev" => {
+                // nix rejects anything but a full hash, so a short one would
+                // only fail later at eval
+                if !matches!(decoded.len(), 40 | 64)
+                    || !decoded.bytes().all(|byte| byte.is_ascii_hexdigit())
+                {
+                    user_bail!("rev '{decoded}' must be a full commit hash");
+                }
+                fields.rev = Some(decoded.to_ascii_lowercase());
+            },
             _ => {},
         }
     }
-    fields
+    Ok(fields)
 }
 
 pub fn clone_url(host: &str, owner: &str, repo: &str) -> String {
@@ -318,10 +320,17 @@ pub fn normalize_host(host: &str) -> String {
     host::normalized(host)
 }
 
-fn decode_path_segment(value: &str) -> String {
-    percent_encoding::percent_decode_str(value)
-        .decode_utf8()
-        .map_or_else(|_| value.to_owned(), Into::into)
+fn percent_decode(value: &str) -> Result<String> {
+    // the decoder passes a broken escape through as text
+    let escaped = value.split('%').skip(1).all(|rest| {
+        rest.as_bytes()
+            .get(..2)
+            .is_some_and(|hex| hex.iter().all(u8::is_ascii_hexdigit))
+    });
+    if escaped && let Ok(decoded) = percent_encoding::percent_decode_str(value).decode_utf8() {
+        return Ok(decoded.into_owned());
+    }
+    user_bail!("invalid percent-encoding in '{value}'")
 }
 
 #[cfg(test)] mod tests;
