@@ -261,7 +261,8 @@ struct ForgeUrl {
     rev:   Option<String>,
 }
 
-/// `owner/repo[/ref][?query]`, the body nix's github and gitlab urls share
+/// `owner/repo[/ref-or-rev][?query]`, the body nix's github and gitlab urls
+/// share
 fn parse_forge_url(expanded: &str, body: &str) -> Result<ForgeUrl> {
     let (path, query) = split_query_fragment(body);
     let (owner, rest) = path.split_once('/').unwrap_or((path, ""));
@@ -270,14 +271,22 @@ fn parse_forge_url(expanded: &str, body: &str) -> Result<ForgeUrl> {
         user_bail!("malformed url: {expanded}");
     }
     let fields = parse_query_fields(query)?;
-    let path_reff = Some(percent_decode(path_ref)?).filter(|reff| !reff.is_empty());
+    let (path_reff, path_rev) = match percent_decode(path_ref)? {
+        empty if empty.is_empty() => (None, None),
+        rev if is_sha1(&rev) => (None, Some(rev.to_ascii_lowercase())),
+        reff => (Some(reff), None),
+    };
     Ok(ForgeUrl {
         host:  fields.host,
         owner: percent_decode(owner)?,
         repo:  percent_decode(repo)?,
         reff:  fields.reff.or(path_reff),
-        rev:   fields.rev,
+        rev:   fields.rev.or(path_rev),
     })
+}
+
+fn is_sha1(value: &str) -> bool {
+    value.len() == 40 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
 fn parse_query_fields(query: Option<&str>) -> Result<QueryFields> {

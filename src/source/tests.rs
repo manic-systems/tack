@@ -32,6 +32,33 @@ fn url_refs_are_decoded_once() {
 }
 
 #[test]
+fn full_hash_in_the_path_is_a_rev() {
+    const REV: &str = "0123456789abcdef0123456789abcdef01234567";
+    const OTHER: &str = "89abcdef0123456789abcdef0123456789abcdef";
+    for (path_query, want_reff, want_rev) in [
+        (REV.to_owned(), None, Some(REV)),
+        (REV.to_ascii_uppercase(), None, Some(REV)),
+        (format!("{REV}?ref=main"), Some("main"), Some(REV)),
+        (format!("{REV}?rev={OTHER}"), None, Some(OTHER)),
+        (format!("main?rev={REV}"), Some("main"), Some(REV)),
+        ("0123456".to_owned(), Some("0123456"), None),
+    ] {
+        for scheme in ["github", "gitlab"] {
+            let url = format!("{scheme}:o/r/{path_query}");
+            let parsed = match url.parse::<Source>().unwrap() {
+                Source::Github { reff, rev, .. } | Source::Gitlab { reff, rev, .. } => (reff, rev),
+                Source::Git { .. } | Source::Tarball { .. } | Source::Path { .. } => (None, None),
+            };
+            assert_eq!(
+                (parsed.0.as_deref(), parsed.1.as_deref()),
+                (want_reff, want_rev),
+                "{url}"
+            );
+        }
+    }
+}
+
+#[test]
 fn invalid_percent_encoding_is_rejected() {
     for url in [
         "github:o%zz/r",
